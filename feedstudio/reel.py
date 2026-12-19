@@ -115,7 +115,8 @@ def _asset(event: Event, seconds: float, start: Optional[float], seed: str = "")
     return {"kind": "video", "path": str(path), "start": round(begin, 2), "len": length}
 
 
-def _post_caption(title: str, lines: Sequence[str], footer: str, tags: Sequence[str]) -> str:
+def _post_caption(title: str, lines: Sequence[str], about: str, footer: str, tags: Sequence[str]) -> str:
+    """Подпись к посту. Есть абзац профиля — идёт он: слова с экрана в тексте не повторяются. Нет — подписи клипов списком."""
     parts = [f"<b>{html.escape(title)}</b>"]
     seen = set()
     bullets = []
@@ -123,7 +124,9 @@ def _post_caption(title: str, lines: Sequence[str], footer: str, tags: Sequence[
         if line and line not in seen:
             seen.add(line)
             bullets.append("• " + html.escape(line))
-    if bullets:
+    if about:
+        parts.append(html.escape(about))
+    elif bullets:
         parts.append("\n".join(bullets))
     if footer:
         parts.append(html.escape(footer))
@@ -147,6 +150,8 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
     headline = _shorten(title or titles[_rotation(seed, "title", len(titles))], 56)
     points = [item for item in settings.get("points", []) if item]
     shift = _rotation(seed, "points", len(points))
+    abouts = [item for item in settings.get("about", []) if item]
+    about = abouts[_rotation(seed, "about", len(abouts))] if abouts else ""
     chosen, skipped, seen = [], [], set()
     used = dict(used or {})
     for event, start in _ordered(events, seed, pick, used):
@@ -173,7 +178,7 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
     rules = checks.profile_rules(profile.editorial.get("forbidden_patterns", []))
     outro = dict(settings.get("outro") or {})
     for shown in [headline, *(words for _, _, words in chosen), outro.get("title", ""), outro.get("subtitle", ""),
-                  outro.get("cta", ""), settings.get("caption_footer", "")]:
+                  outro.get("cta", ""), about, settings.get("caption_footer", "")]:
         found = checks.problems(shown, rules)
         if found:
             raise ValueError(f"текст ролика нарушает запрет профиля — {found[0]}")
@@ -202,7 +207,7 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
         "id": board_id, "kind": "reel", "channel": profile.id, "theme": selected_theme, "preview_only": True,
         "crf": FOOTAGE_CRF, "title": headline, "clips": names, "repeats": [name for name in names if name in used],
         "scenes": scenes,
-        "caption": _post_caption(headline, [words for _, _, words in chosen], settings.get("caption_footer", ""),
-                                 settings.get("tags", [])),
+        "caption": _post_caption(headline, [words for _, _, words in chosen], about,
+                                 settings.get("caption_footer", ""), settings.get("tags", [])),
     }
     return board, skipped

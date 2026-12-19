@@ -63,8 +63,16 @@ def test_reel_takes_named_clips_in_order_with_windows_away_from_the_start(tmp_pa
     points = prof.editorial["reel"]["points"]
     assert second["caption"] in points and third["caption"] in points and second["caption"] != third["caption"]
     assert outro["title"] == "GrishkoSki" and outro["cta"] and Path(outro["logo"]).is_file()
-    assert board["caption"].startswith("<b>Первый спуск</b>")
-    assert f"• {second['caption']}" in board["caption"] and "grishkoski.ru" in board["caption"]
+    # подпись к посту: заголовок, абзац профиля и контакт; слова с экрана в тексте не повторяются
+    settings = prof.editorial["reel"]
+    assert board["caption"].split("\n\n") == [
+        "<b>Первый спуск</b>", settings["about"][0], settings["caption_footer"], " ".join(settings["tags"]),
+    ]
+    assert second["caption"] not in board["caption"]
+    # у профиля без абзаца в подпись идут подписи клипов
+    prof.editorial["reel"] = {key: value for key, value in settings.items() if key != "about"}
+    listed, _ = reel.make_board(prof, events, pick=reel.parse_pick(["d.mp4", "b.mp4@9.5", "c.mp4"]), title="Первый спуск")
+    assert f"• {second['caption']}\n• {third['caption']}" in listed["caption"]
     assert not any(char.isdigit() for scene in board["scenes"][:-1] for char in scene.get("caption", "") + scene.get("title", ""))
 
 
@@ -311,7 +319,7 @@ def test_folder_reel_renders_full_frame_clips_without_source_sound(tmp_path):
     data = json.loads(board.read_text(encoding="utf-8"))
     hook, second, outro = data["scenes"]
     assert hook["asset"]["start"] == pytest.approx((6 - 4.4) * 0.38, abs=0.02) and second["asset"]["start"] == 1.0
-    assert second["caption"] == "Синий склон" and "• Синий склон" in caption.read_text(encoding="utf-8")
+    assert second["caption"] == "Синий склон" and caption.read_text(encoding="utf-8") == data["caption"] + "\n"
     brand = tmp_path / "brand.json"
     brand.write_text(json.dumps({**SMALL, "font": str(FONT), "led_strip": False}), encoding="utf-8")
     output = tmp_path / "out" / "reel.mp4"
