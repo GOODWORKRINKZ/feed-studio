@@ -240,7 +240,11 @@ def text_sprite(
     step = int(size * line_height)
 
     def line_width(line: str) -> int:
-        return int(math.ceil(fnt.getlength(line) + tracking * max(0, len(line) - 1)))
+        if tracking:
+            # с разрядкой буквы ставятся по одной: ширина — сумма их ширин без кернинга пар,
+            # иначе длинная плашка срезала последнюю букву («ЗВУК УБРАН» -> «УБРАh»)
+            return int(math.ceil(sum(fnt.getlength(char) for char in line) + tracking * max(0, len(line) - 1)))
+        return int(math.ceil(fnt.getlength(line)))
 
     widths = [line_width(line) for line in lines]
     pad = 26 if shadow else 4

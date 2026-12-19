@@ -65,3 +65,14 @@ def test_video_frame_is_rgb_of_brand_size():
     assert frame.mode == "RGB"
     assert frame.size == (216, 384)
     assert video.duration == pytest.approx(1.5)
+
+
+def test_tracked_text_fits_its_sprite_and_chip():
+    """Регресс 19.12: длинная плашка с разрядкой срезала последнюю букву («ЗВУК УБРАН»)."""
+    label = "СТЕНД: ЭТАЖ И ЛЮДИ — СИМУЛЯТОР · ЗВУК УБРАН"
+    brand = motion.Brand(font=FONT)
+    sprite = motion.text_sprite(brand, label, 26, (255, 255, 255), shadow=False, tracking=3)
+    right = sprite.getchannel("A").getbbox()[2]
+    assert right <= sprite.width - sprite.info["pad"], "чернила упёрлись в край спрайта"
+    plate = motion.chip(brand, label, (200, 200, 200), size=26)
+    assert plate.width >= right - sprite.info["pad"] + 56
