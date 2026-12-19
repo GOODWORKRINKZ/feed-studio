@@ -135,8 +135,17 @@ def cmd_render(args) -> int:
     if code != 0:
         print("склейка не удалась", file=sys.stderr)
         return code
+    cover = cover_path(Path(args.out))
+    poster = video.poster_time()
+    video.frame_at(poster).save(cover, quality=90)
     print(f"готово: {args.out} — {video.duration:.1f} с, {total} кадров, тема {video.brand.theme}, {workers} процессов, {time.time() - started:.0f} с")
+    print(f"обложка: {cover} (кадр {poster:.2f} с)")
     return 0
+
+
+def cover_path(video: Path) -> Path:
+    """Обложка ролика рядом с ним: story.mp4 -> story.cover.jpg (Bot API sendVideo, поле cover)."""
+    return video.with_name(video.stem + ".cover.jpg")
 
 
 def cmd_digest(args) -> int:

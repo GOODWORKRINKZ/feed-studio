@@ -38,3 +38,7 @@ def test_parallel_render_matches_duration(tmp_path):
     stream = json.loads(probe.stdout)["streams"][0]
     assert (stream["width"], stream["height"]) == (216, 384)
     assert int(stream["nb_read_frames"]) == 20
+    cover = tmp_path / "out.cover.jpg"
+    assert cover.exists(), "обложка рядом с роликом — для превью поста в Telegram"
+    with Image.open(cover) as poster:
+        assert poster.size == (216, 384)

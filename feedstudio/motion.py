@@ -934,6 +934,18 @@ class Video:
         self.chrome.draw(frame, t)
         return frame
 
+    def poster_time(self) -> float:
+        """Момент обложки: первая сцена целиком на экране — все элементы вошли, уход ещё не начался.
+
+        Первый кадр ролика пустой (всё влетает), а превью поста Telegram рисует по обложке:
+        без неё в ленте канала стоит тёмный кадр с одной строкой бренда."""
+        scene = self.scenes[0]
+        if not scene.items:
+            return 0.0
+        entered = max(item.start + (item.enter_dur if item.enter != "none" else 0.0) for item in scene.items)
+        leaving = min(item.end if item.end is not None else scene.duration - item.exit_dur for item in scene.items)
+        return round(max(0.0, min(entered + 0.25, leaving - 0.05, scene.duration - 0.05)), 3)
+
     def render(
         self,
         out_path: Path,

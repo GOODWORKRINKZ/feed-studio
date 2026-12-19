@@ -76,3 +76,16 @@ def test_tracked_text_fits_its_sprite_and_chip():
     assert right <= sprite.width - sprite.info["pad"], "чернила упёрлись в край спрайта"
     plate = motion.chip(brand, label, (200, 200, 200), size=26)
     assert plate.width >= right - sprite.info["pad"] + 56
+
+
+def test_poster_time_shows_the_first_scene_fully_entered():
+    """Обложка — не пустой первый кадр: все элементы первой сцены уже на месте, уход не начался."""
+    brand = small_brand()
+    sprite = Image.new("RGBA", (20, 20), (255, 255, 255, 255))
+    items = [motion.Item(sprite, 10, 10, start=0.05, enter_dur=0.5), motion.Item(sprite, 10, 40, start=0.9, enter_dur=0.4)]
+    video = motion.Video(brand, [motion.Scene(4.0, items), motion.Scene(2.0, [])])
+    poster = video.poster_time()
+    assert 1.3 <= poster <= 4.0 - 0.3
+    late = motion.Video(brand, [motion.Scene(1.0, [motion.Item(sprite, 0, 0, start=0.8, enter_dur=0.6)])])
+    assert late.poster_time() <= 1.0 - 0.3, "уход сцены важнее полного входа"
+    assert motion.Video(brand, [motion.Scene(1.0, [])]).poster_time() == 0.0
