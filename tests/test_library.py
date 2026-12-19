@@ -73,14 +73,18 @@ def test_scene_cuts_find_a_hard_cut(tmp_path):
     assert len(cuts) == 1 and abs(cuts[0] - 2.0) < 0.25
 
 
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="нет ffmpeg")
-def test_subtitle_change_is_a_chapter_boundary_without_a_cut(tmp_path):
-    """Камера та же, меняется только подпись внизу — это граница главы (запись шлема с субтитрами)."""
-    video = tmp_path / "subtitles.mp4"
-    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:d=6:r=10",
-                    "-vf", "drawbox=x=20:y=150:w=280:h=20:color=white:t=fill:enable='between(t,0,3)',"
-                           "drawbox=x=60:y=150:w=120:h=20:color=yellow:t=fill:enable='gte(t,3)'",
-                    "-pix_fmt", "yuv420p", str(video)], check=True)
-    assert library.scene_cuts(video) == [], "смена подписи — не склейка"
-    changes = library.subtitle_changes(video)
-    assert len(changes) == 1 and abs(changes[0] - 3.0) <= 0.3
+def test_subtitles_next_to_the_video_give_chapters_and_titles(tmp_path):
+    """Смонтированная запись шлема: главы и заголовки клипов — из субтитров рядом (камера плывёт, склеек нет)."""
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    video = incoming / "robbox_hil_20261221.mp4"
+    video.write_bytes(b"x")
+    video.with_suffix(".srt").write_text(
+        "1\n00:00:00,000 --> 00:00:02,500\nRob Box · стенд\n\n"
+        "2\n00:00:02,500 --> 00:00:11,000\nГолосом из шлема: «Робот, поезжай за человеком»\n\n"
+        "3\n00:00:11,000 --> 00:00:16,000\n<i>Деканат:</i> «Добрый вечер!»\n", encoding="utf-8")
+    assert library.chapters(video)[1] == (2.5, 11.0, "Голосом из шлема: «Робот, поезжай за человеком»")
+    added = library.scan(tmp_path, ["incoming"], topics=robbox_topics(), cuts=lambda path: [], probe=lambda path: (16.0, ""))
+    assert [(item["start"], item["len"]) for item in added] == [(3.75, 6.0), (11.2, 4.6)], "глава короче 3 с не берётся"
+    assert added[0]["title"].startswith("Голосом из шлема") and "nav" in added[0]["topics"]
+    assert added[1]["title"] == "Деканат: «Добрый вечер!»" and added[1]["date"] == "2026-12-21"

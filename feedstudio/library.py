@@ -148,32 +148,44 @@ def scene_cuts(path: Path, threshold: float = 0.3) -> List[float]:
     return [float(match) for match in re.findall(r"pts_time:([0-9.]+)", proc.stderr)]
 
 
-def subtitle_changes(path: Path, fps: float = 4.0, strip: float = 0.24) -> List[float]:
-    """Смены субтитров (низ кадра): в смонтированной записи глава кончается сменой подписи, а склейки
-    может и не быть — камера шлема плывёт. Скачок разницы нижней полосы между соседними кадрами."""
-    import numpy as np
+_SRT_TIME = re.compile(r"(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d{1,2}):(\d{2}):(\d{2})[,.](\d{1,3})")
 
-    width, height = 160, 24
-    proc = subprocess.run(
-        [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-an",
-         "-vf", f"fps={fps},crop=iw:ih*{strip}:0:ih*{1 - strip},scale={width}:{height},format=gray",
-         "-f", "rawvideo", "-"], capture_output=True, stdin=subprocess.DEVNULL,
-    )
-    frames = np.frombuffer(proc.stdout, dtype=np.uint8)
-    count = frames.size // (width * height)
-    if count < 3:
+
+def chapters(path: Path) -> List[Tuple[float, float, str]]:
+    """Главы смонтированной записи из субтитров рядом с ней (`<видео>.srt`): (начало, конец, текст).
+
+    В записи шлема камера плывёт и склеек может не быть, а глава кончается сменой подписи —
+    по картинке её надёжно не поймать. Субтитры, из которых подписи и вжигались, дают границы
+    и заголовок клипа точно. Нет файла — пусто."""
+    srt = Path(path).with_suffix(".srt")
+    if not srt.is_file():
         return []
-    frames = frames[: count * width * height].reshape(count, height, width).astype(np.int16)
-    diffs = np.abs(np.diff(frames, axis=0)).mean(axis=(1, 2))
-    limit = max(6.0, float(np.median(diffs)) * 4)
-    peaks = [index for index in range(len(diffs)) if diffs[index] > limit
-             and diffs[index] >= diffs[max(0, index - 1)] and diffs[index] >= diffs[min(len(diffs) - 1, index + 1)]]
-    return [round((index + 1) / fps, 2) for index in peaks]
+    out = []
+    for block in re.split(r"\n\s*\n", srt.read_text(encoding="utf-8-sig").replace("\r\n", "\n")):
+        lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
+        for index, line in enumerate(lines):
+            match = _SRT_TIME.search(line)
+            if match:
+                h1, m1, s1, ms1, h2, m2, s2, ms2 = (int(value) for value in match.groups())
+                begin = h1 * 3600 + m1 * 60 + s1 + ms1 / 10 ** len(match.group(4))
+                end = h2 * 3600 + m2 * 60 + s2 + ms2 / 10 ** len(match.group(8))
+                text = " ".join(re.sub(r"<[^>]+>", "", item) for item in lines[index + 1:])
+                out.append((round(begin, 2), round(end, 2), text))
+                break
+    return out
 
 
-def plan_cuts(path: Path) -> List[float]:
-    """Границы планов: склейки и смены субтитров."""
-    return sorted(scene_cuts(path) + subtitle_changes(path))
+def chapter_windows(parts: Sequence[Tuple[float, float, str]], length: float = 6.0, margin: float = 0.2,
+                    shortest: float = 3.0, limit: int = 12) -> List[Tuple[float, float, str]]:
+    """Окно в каждой главе не короче `shortest`: середина главы, не длиннее `length`, заголовок — текст главы."""
+    out = []
+    for begin, end, text in parts:
+        span = end - begin - 2 * margin
+        if span < shortest:
+            continue
+        offset = max(0.0, (span - length) / 2)
+        out.append((round(begin + margin + offset, 2), round(min(length, span), 2), text))
+    return out[:limit]
 
 
 def shot_date(path: Path, meta_date: str = "") -> str:
@@ -201,11 +213,11 @@ def scan(root: Path, folders: Sequence[str], topics: Sequence = (), caption: str
          length: float = 6.0, count: int = 3, cuts=None, probe=None) -> List[dict]:
     """Новые видео в папках медиатеки -> клипы `privacy: check` в `<медиатека>/library.json`.
 
-    Видео, у которых уже есть клипы (по файлу), пропускаются. Подпись (`caption`) — заголовок клипа
-    и темы по словам профиля; без подписи заголовок — пустой: писателю нечего пересказать, клип ждёт
-    человека вместе с приватностью."""
+    Есть субтитры рядом (`<видео>.srt`) — окно в каждой главе, заголовок клипа — текст главы. Нет —
+    окна по склейкам (длинная запись — начало, середина, конец), заголовок — подпись (`caption`).
+    Темы — по словам профиля в подписи и главе. Видео, у которых уже есть клипы, пропускаются."""
     root = Path(root)
-    cuts = cuts or plan_cuts
+    cuts = cuts or scene_cuts
     probe = probe or _probe
     local = _items(local_path(root))
     taken_files = {clip.file for clip in known} | {item["file"] for item in local}
@@ -221,15 +233,19 @@ def scan(root: Path, folders: Sequence[str], topics: Sequence = (), caption: str
             duration, meta_date = probe(path)
             if duration <= 0:
                 continue
-            spans = windows(duration, cuts(path), length=length, count=count) or [(0.0, round(min(length, duration), 2))]
             title = (caption or "").strip().splitlines()[0][:80] if caption and caption.strip() else ""
-            for index, (start, span) in enumerate(spans, 1):
+            spans = chapter_windows(chapters(path), length=length)
+            if not spans:
+                spans = [(start, span, title) for start, span in
+                         (windows(duration, cuts(path), length=length, count=count) or [(0.0, round(min(length, duration), 2))])]
+            for index, (start, span, clip_title) in enumerate(spans, 1):
                 clip_id = f"{_slug(path)}-{index}"
                 while clip_id in taken_ids:
                     clip_id += "x"
                 taken_ids.add(clip_id)
                 added.append({"id": clip_id, "file": rel, "start": start, "len": span, "date": shot_date(path, meta_date),
-                              "privacy": "check", "topics": topics_for(f"{caption} {path.stem}", topics), "title": title})
+                              "privacy": "check", "topics": topics_for(f"{caption} {clip_title} {path.stem}", topics),
+                              "title": clip_title[:80] or title})
     if added:
         _save_local(root, local + added)
     return added
