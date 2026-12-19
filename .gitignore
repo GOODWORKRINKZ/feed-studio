@@ -5,3 +5,4 @@ __pycache__/
 /renders/
 /.venv/
 /.pytest_cache/
+.coverage
