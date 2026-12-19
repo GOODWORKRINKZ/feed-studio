@@ -19,7 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import digest, editorial, motion, profile, sources, storyboard, themes
+from . import digest, editorial, motion, profile, sources, storyboard, themes, writer
 from .events import Event, parse_time
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -143,6 +143,9 @@ def cmd_digest(args) -> int:
     runs = [event for event in events if event.kind == "run"]
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until)
     board = digest.weekly_board(prof, lines, runs, since, until, top=args.top, theme=args.theme)
+    if args.write:
+        board, report = writer.rewrite(prof, board)
+        print("писатель:", json.dumps(report, ensure_ascii=False))
     Path(args.out).write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"событий: {len(events)} (прогонов {len(runs)}), сюжетов: {len(lines)}, тема ролика: {board['theme']}")
     for line in lines:
@@ -180,6 +183,7 @@ def main(argv=None) -> int:
     d.add_argument("--events", type=Path, help="JSONL событий: есть — читать отсюда, нет — собрать и сохранить сюда")
     d.add_argument("--top", type=int, default=3)
     d.add_argument("--theme", default="")
+    d.add_argument("--write", action="store_true", help="тексты переписывает модель из профиля (writer), код проверяет")
     args = parser.parse_args(argv)
     return {"render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest}[args.command](args)
 

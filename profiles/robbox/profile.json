@@ -320,7 +320,17 @@
     ],
     "tags": []
    }
-  ]
+  ],
+  "writer": {
+   "url": "https://api.minimax.io/v1/chat/completions",
+   "model": "MiniMax-M3.1-Flash",
+   "key_env": "MINIMAX_API_KEY",
+   "temperature": 0.5,
+   "max_tokens": 8000,
+   "extra": {
+    "reasoning_effort": "low"
+   }
+  }
  },
  "assets": {
   "mascot": "../../../rob_box_project/docs/assets/animations"

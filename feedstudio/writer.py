@@ -1,0 +1,183 @@
+"""Писатель: модель переписывает тексты дайджеста живым языком. Решает и проверяет код (ADR-0148).
+
+Модель получает только факты выбранных сюжетов (формулировки находок и счётчики) и возвращает
+строгий JSON. Код проверяет каждую строку: длина, запреты кухни (`checks`), латиница, числа —
+только из фактов. Не прошло — один повтор с перечнем причин; снова нет — остаётся текст кода.
+Сюжеты, порядок, цифры и медиа модель не трогает.
+"""
+
+from __future__ import annotations
+
+import copy
+import html
+import json
+import os
+import re
+import urllib.request
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
+
+from . import checks
+
+LIMITS = {"list": 38, "title": 58, "point": 66, "headline": 90, "line": 150, "details": 420}
+_NUMBER = re.compile(r"\d+")
+_LATIN = re.compile(r"\b[A-Za-z][A-Za-z0-9-]{2,}\b")
+
+
+def call_chat(prompt: str, config: dict) -> str:
+    """OpenAI-совместимый чат (MiniMax и т. п.). Ключ — из переменной окружения `key_env`, в лог не идёт."""
+    key = os.environ.get(config.get("key_env", "MINIMAX_API_KEY"), "")
+    if not key:
+        raise RuntimeError(f"нет ключа в {config.get('key_env', 'MINIMAX_API_KEY')}")
+    payload = {"model": config.get("model", "MiniMax-M3.1-Flash"), "messages": [{"role": "user", "content": prompt}],
+               "temperature": config.get("temperature", 0.5), "max_tokens": config.get("max_tokens", 6000), **config.get("extra", {})}
+    request = urllib.request.Request(config.get("url", "https://api.minimax.io/v1/chat/completions"),
+                                     data=json.dumps(payload).encode("utf-8"),
+                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=config.get("timeout", 240)) as response:
+        data = json.loads(response.read().decode("utf-8"))
+    content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+    if "</think>" in content:
+        content = content.split("</think>")[-1]
+    return content
+
+
+def _facts(board: dict) -> List[dict]:
+    facts = []
+    for scene in board["scenes"]:
+        if scene["type"] == "story":
+            facts.append({"рубрика": scene["chip"], "находки": [scene["title"]] + scene.get("points", []),
+                          "источники": scene.get("sources", [])})
+    return facts
+
+
+def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
+    editorial = profile.editorial
+    facts = _facts(board)
+    allowed_numbers = sorted(_allowed_numbers(board))
+    lines = [
+        f"Ты — редактор канала «{profile.title}». Аудитория: {editorial.get('audience', 'читатели канала')}.",
+        "Перепиши тексты еженедельного ролика и поста живым, простым русским языком: глагол впереди, без канцелярита,",
+        "без восклицательных знаков подряд, без рекламы. Пиши о том, что умеет и как ведёт себя робот, а не о коде.",
+        "Нельзя: номера PR и задач, версии, слово «пин», ветки, файлы, имена функций и тулов латиницей, выдумывать факты.",
+        f"Числа — только из этого списка: {allowed_numbers}. Если в находке сказано «стенд», «симулятор», «гости в симе» —",
+        "честно скажи, что это пока на стенде или в симуляторе.",
+        "",
+        "Факты по сюжетам недели (в этом порядке):",
+        json.dumps(facts, ensure_ascii=False, indent=1),
+        "",
+        "Верни строго JSON без пояснений:",
+        json.dumps({
+            "list": [f"короткая строка о сюжете, ≤ {LIMITS['list']} знаков — по одной на сюжет, в том же порядке"],
+            "stories": [{"title": f"заголовок сцены ≤ {LIMITS['title']} знаков", "points": [f"2–3 пункта ≤ {LIMITS['point']} знаков"]}],
+            "caption": {"headline": f"заголовок поста ≤ {LIMITS['headline']} знаков",
+                        "lines": [f"по строке на сюжет ≤ {LIMITS['line']} знаков"],
+                        "details": f"2–3 предложения подробностей ≤ {LIMITS['details']} знаков"},
+        }, ensure_ascii=False, indent=1),
+    ]
+    if problems:
+        lines += ["", "В прошлом ответе были ошибки — исправь их:", *[f"- {p}" for p in problems]]
+    return "\n".join(lines)
+
+
+def _allowed_numbers(board: dict) -> set:
+    allowed = set()
+    for scene in board["scenes"]:
+        for number in scene.get("numbers", []):
+            allowed.add(str(int(number["value"])))
+        for text in [scene.get("title", ""), scene.get("kicker", "")] + list(scene.get("points", [])):
+            allowed.update(_NUMBER.findall(str(text)))
+    return allowed
+
+
+def parse(content: str) -> dict:
+    start, end = content.find("{"), content.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("в ответе нет JSON")
+    return json.loads(content[start : end + 1])
+
+
+def validate(result: dict, board: dict, profile) -> List[str]:
+    rules = checks.compile_rules(profile.editorial.get("forbidden_patterns", []))
+    allowed_latin = {w.lower() for w in profile.editorial.get("allowed_latin", [])}
+    allowed_numbers = _allowed_numbers(board)
+    stories = [s for s in board["scenes"] if s["type"] == "story"]
+    found: List[str] = []
+
+    def check(text, limit, where):
+        if not isinstance(text, str) or not text.strip():
+            found.append(f"{where}: пусто")
+            return
+        if len(text) > limit:
+            found.append(f"{where}: {len(text)} знаков, нужно ≤ {limit}")
+        for problem in checks.problems(text, rules):
+            found.append(f"{where}: {problem}")
+        for word in _LATIN.findall(text):
+            if word.lower() not in allowed_latin:
+                found.append(f"{where}: латиница «{word}»")
+        for number in _NUMBER.findall(text):
+            if number not in allowed_numbers:
+                found.append(f"{where}: число {number} не из фактов")
+
+    if len(result.get("list", [])) != len(stories):
+        found.append(f"list: нужно {len(stories)} строк, а их {len(result.get('list', []))}")
+    if len(result.get("stories", [])) != len(stories):
+        found.append(f"stories: нужно {len(stories)}, а их {len(result.get('stories', []))}")
+    for i, text in enumerate(result.get("list", [])):
+        check(text, LIMITS["list"], f"list[{i}]")
+    for i, story in enumerate(result.get("stories", [])):
+        check(story.get("title"), LIMITS["title"], f"stories[{i}].title")
+        points = story.get("points") or []
+        if not 2 <= len(points) <= 3:
+            found.append(f"stories[{i}].points: нужно 2–3")
+        for j, point in enumerate(points):
+            check(point, LIMITS["point"], f"stories[{i}].points[{j}]")
+    caption = result.get("caption") or {}
+    check(caption.get("headline"), LIMITS["headline"], "caption.headline")
+    if len(caption.get("lines", [])) != len(stories):
+        found.append(f"caption.lines: нужно {len(stories)}")
+    for i, line in enumerate(caption.get("lines", [])):
+        check(line, LIMITS["line"], f"caption.lines[{i}]")
+    check(caption.get("details"), LIMITS["details"], "caption.details")
+    return found
+
+
+def apply(board: dict, result: dict, profile) -> dict:
+    """Новые тексты в раскадровку; подпись собирает код (разметка, теги, порядок)."""
+    out = copy.deepcopy(board)
+    stories = [s for s in out["scenes"] if s["type"] == "story"]
+    for scene in out["scenes"]:
+        if scene["type"] == "list":
+            scene["points"] = list(result["list"])
+    for scene, story in zip(stories, result["stories"]):
+        scene["title"] = story["title"]
+        scene["points"] = list(story["points"])
+    caption = result["caption"]
+    digest = profile.editorial.get("digest", {})
+    lines = [f"<b>{html.escape(caption['headline'])}</b>", ""]
+    for scene, line in zip(stories, caption["lines"]):
+        lines.append(f"• {html.escape(line)}")
+    lines += ["", f"<blockquote expandable>{html.escape(caption['details'])}</blockquote>"]
+    tags = board["caption"].strip().splitlines()[-1] if board.get("caption") else " ".join(digest.get("tags", []))
+    lines += ["", tags]
+    out["caption"] = "\n".join(lines)
+    out["writer"] = "model"
+    return out
+
+
+def rewrite(profile, board: dict, call: Optional[Callable[[str, dict], str]] = None) -> Tuple[dict, dict]:
+    """(раскадровка, отчёт). Без настроенного писателя или при двух неудачах — раскадровка кода как есть."""
+    config = profile.editorial.get("writer")
+    if not config:
+        return board, {"writer": "code", "reason": "писатель не настроен в профиле"}
+    call = call or call_chat
+    problems: List[str] = []
+    for attempt in (1, 2):
+        try:
+            result = parse(call(build_prompt(profile, board, problems), config))
+        except Exception as exc:  # сеть, ключ, не-JSON: честно в отчёт, текст кода остаётся
+            problems = [f"ответ не получен или не JSON: {type(exc).__name__}: {str(exc)[:160]}"]
+            continue
+        problems = validate(result, board, profile)
+        if not problems:
+            return apply(board, result, profile), {"writer": "model", "attempts": attempt}
+    return board, {"writer": "code", "reason": "модель не прошла проверку", "problems": problems[:12]}
