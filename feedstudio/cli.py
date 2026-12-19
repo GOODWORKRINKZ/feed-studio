@@ -151,6 +151,17 @@ def cover_path(video: Path) -> Path:
     return video.with_name(video.stem + ".cover.jpg")
 
 
+def _write_edition(args, prof, board: dict) -> dict:
+    if args.write:
+        board, report = writer.rewrite(prof, board)
+        print("писатель:", json.dumps(report, ensure_ascii=False))
+    board = writer.review_board(prof, board)
+    if board["copy_review"]["state"] == "needs_edit":
+        print("на редактуру:", "; ".join(board["copy_review"]["problems"]), file=sys.stderr)
+    Path(args.out).write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    return board
+
+
 def cmd_digest(args) -> int:
     """Лента -> сюжеты -> раскадровка дайджеста. События можно сохранить и переиспользовать (офлайн)."""
     prof = profile.load_profile(args.profile)
@@ -164,10 +175,7 @@ def cmd_digest(args) -> int:
     clips = library.load_all(lib_path if lib_path.exists() else None, Path(args.media)) if args.media else []
     board = digest.weekly_board(prof, lines, runs, since, until, top=args.top, theme=args.theme, clips=clips,
                                 media_root=Path(args.media) if args.media else None, used_clips=ledger.used_clips(entries, until))
-    if args.write:
-        board, report = writer.rewrite(prof, board)
-        print("писатель:", json.dumps(report, ensure_ascii=False))
-    Path(args.out).write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    board = _write_edition(args, prof, board)
     print(f"событий: {len(events)} (прогонов {len(runs)}), сюжетов: {len(lines)}, тема ролика: {board['theme']}")
     for line in lines:
         mark = "*" if any(s.get("chip") == line.topic.chip for s in board["scenes"]) else " "
@@ -241,10 +249,7 @@ def cmd_story(args) -> int:
         # пустая неделя — не авария: вызывающий скрипт по коду 3 пропускает слот без черновика
         print(f"сюжета нет: {exc}")
         return NOTHING_TO_SHOW
-    if args.write:
-        board, report = writer.rewrite(prof, board)
-        print("писатель:", json.dumps(report, ensure_ascii=False))
-    Path(args.out).write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    board = _write_edition(args, prof, board)
     print(f"событий: {len(events)}, показано за неделю: {covered or 'ничего'}")
     for line in lines[:5]:
         mark = "*" if board["topics"] == [line.topic.id] else " "

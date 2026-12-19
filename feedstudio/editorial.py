@@ -242,6 +242,7 @@ def storylines(
     topics = topics_from_profile(editorial) or auto_topics(events, kitchen_types, kitchen_scopes)
     allowed_latin = editorial.get("allowed_latin", ())
     highlight_kinds = tuple(editorial.get("highlight_kinds", HIGHLIGHT_KINDS))
+    event_copy = editorial.get("event_copy", {})
     rules = checks.compile_rules(editorial.get("forbidden_patterns", []))
     visible = [event for event in events if not is_kitchen(event, kitchen_types, kitchen_scopes)]
     groups = assign(visible, topics)
@@ -279,7 +280,8 @@ def storylines(
         # свежие новинки первыми; «главная ветка» (line.thread) пока только для отчёта — ссылки есть не у всех PR
         features_first = sorted(candidates, key=lambda e: (not is_new(e), -e.at.timestamp()))
         for event in features_first:
-            phrase = clean_subject(event.subject or event.title)
+            approved = event_copy.get(event.id, {}).get("text")
+            phrase = approved or clean_subject(event.subject or event.title)
             if not is_readable(phrase, allowed_latin) or checks.problems(phrase, rules):
                 continue
             if any(_similar(phrase, other) for other in line.highlights):

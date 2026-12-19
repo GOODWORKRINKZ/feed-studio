@@ -47,10 +47,18 @@ def _mascot_spec(value) -> Dict:
     return {"gif": value} if isinstance(value, str) else dict(value)
 
 
-def _notes(line: Storyline, phrases: Sequence[str]) -> List[str]:
-    """Суть из описаний событий для находок сцены — писателю для понимания (в кадр и пост не идёт)."""
-    notes = getattr(line, "notes", {}) or {}
-    return list(dict.fromkeys(notes[p] for p in phrases if notes.get(p)))
+def _findings(line: Storyline, phrases: Sequence[str], event_copy: dict) -> List[dict]:
+    """Описание остаётся при своём событии, даже если у соседних событий описания нет."""
+    items = []
+    for phrase in phrases:
+        identifier = line.finding_ids.get(phrase)
+        item = {"id": identifier, "title": phrase}
+        if event_copy.get(identifier, {}).get("text") == phrase:
+            item["confirmed"] = True
+        elif line.notes.get(phrase):
+            item["description"] = line.notes[phrase]
+        items.append(item)
+    return items
 
 
 def days(since: datetime, until: datetime) -> List[str]:
@@ -157,9 +165,8 @@ def weekly_board(
         scene = {
             "type": "story", "duration": 5.0, "chip": line.topic.chip, "title": _shorten(phrases[0], 64),
             "points": [_shorten(p, 70) for p in phrases[1:4]], "sources": line.sources[:4],
+            "findings": _findings(line, phrases[:4], profile.editorial.get("event_copy", {})),
         }
-        if _notes(line, phrases[:4]):
-            scene["notes"] = _notes(line, phrases[:4])
         if line.topic.color:
             scene["color"] = list(line.topic.color)
         photos = [m for m in line.media if Path(m).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
@@ -168,7 +175,7 @@ def weekly_board(
             first = topic_clips[0]
             scene.update(_clip_fields([first], media_root, claim_ids, story_cfg))
             scene.update({"duration": round(max(5.5, min(7.0, first.len)), 2), "points": scene["points"][:2],
-                          "sources": _finding_sources(line, phrases[:3]), "notes": _notes(line, phrases[:3])})
+                          "sources": _finding_sources(line, phrases[:3]), "findings": scene["findings"][:3]})
             used.append(first.id)
         elif photos:
             scene["photo"] = {"path": photos[0]}
@@ -276,9 +283,8 @@ def story_board(
     color = list(line.topic.color) if line.topic.color else None
     scenes: List[Dict] = []
     hook = {"type": "story", "duration": 6.0, "chip": line.topic.chip, "title": _shorten(phrases[0], 64),
-            "points": [_shorten(p, 70) for p in phrases[1:3]], "sources": _finding_sources(line, phrases[:3])}
-    if _notes(line, phrases[:3]):
-        hook["notes"] = _notes(line, phrases[:3])
+            "points": [_shorten(p, 70) for p in phrases[1:3]], "sources": _finding_sources(line, phrases[:3]),
+            "findings": _findings(line, phrases[:3], profile.editorial.get("event_copy", {}))}
     used: List[str] = []
     if topic_clips:
         first = topic_clips[0]

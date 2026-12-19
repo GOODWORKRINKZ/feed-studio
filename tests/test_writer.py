@@ -1,6 +1,7 @@
 """Писатель: проверка кодом отбивает кухню и чужие числа; при двух неудачах остаётся текст кода."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 from feedstudio import evidence, profile, writer
@@ -104,3 +105,52 @@ def test_notice_is_preserved_when_optional_caption_is_long():
     out = evidence.with_notice(f"{main}\n\n{details}\n\n{tags}", [{"video": {"path": "archive.mp4"}}])
     assert evidence.NOTICE in out and out.endswith(tags) and evidence._units(out) <= 1024
     assert out.count("<blockquote expandable>") == out.count("</blockquote>") == 1
+
+
+def test_scoped_copy_check_retries_a_wrong_meaning():
+    board = deepcopy(BOARD)
+    board["scenes"][1]["findings"] = [{
+        "id": "gh:krikz/rob_box_project:pr:6283", "confirmed": True,
+        "title": "На вопрос «Куда ещё?» ищет места, где ещё не был",
+    }]
+    bad = deepcopy(GOOD)
+    bad["caption"]["lines"] = ["Робот находит свободные места на карте"]
+    good = deepcopy(GOOD)
+    good["caption"]["lines"] = ["Робот предлагает места, где ещё не был"]
+    prompts = []
+
+    def call(prompt, _config):
+        prompts.append(prompt)
+        return json.dumps(bad if len(prompts) == 1 else good, ensure_ascii=False)
+
+    result, report = writer.rewrite(prof(), board, call=call)
+    assert report == {"writer": "model", "attempts": 2}
+    assert "ещё не был" in result["caption"]
+    assert "проверенная формулировка" in prompts[0]
+    assert "caption.lines[0]" in prompts[1] and "не посещённые места" in prompts[1]
+    assert not writer.validate(bad, BOARD, prof()), "другому событию не запрещаем обычные слова"
+
+
+def test_code_fallback_is_flagged_even_when_jargon_is_only_in_a_frame():
+    board = deepcopy(BOARD)
+    board["scenes"][1]["points"] = ["Разворот к людям открыт", "Тул для остановки"]
+    result, report = writer.rewrite(prof(), board, call=lambda *_args: '{"stories":null,"caption":["ошибка"]}')
+    assert report["writer"] == "code" and any("нужен список" in item for item in report["problems"])
+    review = writer.review_board(prof(), result)["copy_review"]
+    assert review["state"] == "needs_edit" and review["source"] == "code"
+    assert any("сцена 1" in item and "Тул" in item for item in review["problems"])
+    assert writer.review_board(prof(), BOARD)["copy_review"]["state"] == "checked"
+
+
+def test_writer_does_not_replace_stops_on_the_tour_with_guests_stopping():
+    board = deepcopy(BOARD)
+    board["scenes"][1]["findings"] = [{
+        "id": "gh:krikz/rob_box_project:pr:6285", "confirmed": True,
+        "title": "На остановках экскурсии робот учится поворачиваться к гостям",
+    }]
+    bad = deepcopy(GOOD)
+    bad["stories"][0]["points"][0] = "Робот поворачивается к гостям, когда они остановились рядом"
+    found = writer.validate(bad, board, prof())
+    assert any("речь об остановках экскурсии" in item and "они остановились" in item for item in found)
+    bad["stories"][0]["points"][0] = "На остановке экскурсии поворачивается к гостям"
+    assert not writer.validate(bad, board, prof())

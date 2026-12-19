@@ -96,4 +96,5 @@ def test_story_scene_carries_notes_for_the_writer():
     lines = editorial.storylines([event], prof.editorial, UNTIL)
     board = digest.story_board(prof, lines, UNTIL - timedelta(days=7), UNTIL)
     hook = board["scenes"][0]
-    assert hook["notes"] and "где робот ещё не был" in hook["notes"][0]
+    assert hook["findings"][0]["id"] == event.id
+    assert "где робот ещё не был" in hook["findings"][0]["description"]

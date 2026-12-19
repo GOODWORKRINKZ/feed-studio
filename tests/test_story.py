@@ -1,6 +1,7 @@
 """Сюжетный пост: клипы по теме и приватности, журнал не даёт повторяться, писатель понимает сцены-клипы."""
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -39,6 +40,29 @@ def make_library(tmp_path, items):
 def clip(cid, topics, privacy="ok", day="2026-12-15", file=None, event_ids=(), location=""):
     return {"id": cid, "file": file or f"quest/{cid}.mp4", "start": 1.0, "len": 6.0, "date": day, "privacy": privacy,
             "topics": topics, "title": f"кадр {cid}", "event_ids": list(event_ids), "location": location}
+
+
+def test_event_copy_is_exact_and_notes_stay_with_their_own_source():
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    body = "По просьбе робот называет места карты, где ещё не был."
+    title = "feat(dialog): экскурсия предлагает свободные места"
+    approved = replace(ev(title, 1, 6283), id="gh:krikz/rob_box_project:pr:6283", body=body)
+    other = replace(ev(title, 2, 6283), id="gh:another/robot:pr:6283")
+    last = replace(ev("feat(dialog): робот ждёт гостей у лифта", 3, 6150),
+                   body="Организатор может попросить подождать гостей перед выездом.")
+    lines = editorial.storylines([approved, other, last], prof.editorial, UNTIL)
+    board = digest.story_board(prof, lines, SINCE, UNTIL)
+    findings = board["scenes"][0]["findings"]
+    assert findings[0] == {"id": approved.id, "confirmed": True,
+                           "title": "На вопрос «Куда ещё?» ищет места, где ещё не был"}
+    assert findings[1]["id"] == other.id and "свободные места" in findings[1]["title"]
+    assert "description" not in findings[1]
+    assert findings[2]["id"] == last.id and "перед выездом" in findings[2]["description"]
+    facts = writer._facts(board)[0]["находки"]
+    assert "проверенная формулировка" in facts[0]
+    assert tuple(facts[1]) == ("заголовок источника",)
+    assert tuple(facts[2]) == ("пояснение", "заголовок для справки")
+    assert "ещё не был" in board["caption"]
 
 
 def test_usable_respects_privacy_date_used_and_missing_files(tmp_path):
