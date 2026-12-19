@@ -51,7 +51,7 @@ def test_reel_takes_named_clips_in_order_with_windows_away_from_the_start(tmp_pa
     assert board["clips"] == ["d.mp4", "b.mp4", "c.mp4"]
     hook, second, third, outro = board["scenes"]
     assert [scene["type"] for scene in board["scenes"]] == ["reel", "reel", "reel", "outro"]
-    assert hook["title"] == "Первый спуск" and hook["quick_open"] is True and hook["chip"] == "ДЕТСКИЕ ЗАНЯТИЯ"
+    assert hook["title"] == "Первый спуск" and hook["quick_open"] is False and hook["chip"] == "ДЕТСКИЕ ЗАНЯТИЯ"
     assert "caption" not in hook and "title" not in second
     # окно первого клипа — не с начала записи: (30 − 4,4) · 0,38
     assert hook["asset"] == {"kind": "video", "path": str((tmp_path / "d.mp4").resolve()), "start": 9.73, "len": 4.4}
@@ -242,6 +242,26 @@ def test_reel_scene_fills_the_whole_frame_and_shows_the_title_on_the_first_frame
     assert caption_plate.y + caption_plate.sprite.height <= 384 - round(storyboard.REEL_CAPTION_BOTTOM * 0.2) + 1
     settled = video.frame_at(3.2).getpixel((int(caption_plate.x) + 4, int(caption_plate.y) + caption_plate.sprite.height // 2))
     assert settled[1] < 90
+
+
+def test_reel_title_slides_in_over_the_footage_and_the_cover_waits_for_it(tmp_path):
+    """Съёмка в кадре с первой секунды, поэтому заголовок въезжает; обложка — кадр, где он уже стоит целиком."""
+    photo = _png(tmp_path / "slope.png")
+    brand = _small_brand(led_strip=False)
+    spec = {"type": "reel", "duration": 3.0, "title": "Первый спуск на склоне", "chip": "ЗАНЯТИЯ", "quick_open": False,
+            "asset": {"kind": "photo", "path": str(photo)}}
+    scenes = storyboard.build(brand, {"scenes": [spec]}, tmp_path)
+    video = motion.Video(brand, scenes)
+    plates = [item for item in scenes[0].items[3:] if item.enter == "slide_right"]
+    assert len(plates) >= 2 and all(item.start > 0 for item in plates), "строки заголовка выезжают по очереди"
+    assert plates[0].start < plates[-1].start
+    last = plates[-1]
+    inside = (int(last.x) + 4, int(last.y) + last.sprite.height // 2)
+    assert video.frame_at(0.0).getpixel(inside)[1] > 150, "в первом кадре — съёмка, плашки ещё нет"
+    poster = video.poster_time()
+    assert poster > last.start + last.enter_dur and video.frame_at(poster).getpixel(inside)[1] < 90, "на обложке заголовок стоит"
+    board, _ = reel.make_board(profile.load_profile(PROFILE), [Event("folder:slope.png", "photo", NOW, "slope", media=[str(photo)])])
+    assert board["scenes"][0]["quick_open"] is False
 
 
 def test_brand_can_switch_off_the_led_strip_and_outro_shows_logo_and_contact(tmp_path):

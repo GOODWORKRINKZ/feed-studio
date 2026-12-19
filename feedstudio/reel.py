@@ -194,7 +194,8 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
         if asset["kind"] == "video":
             asset["len"] = scene["duration"]
         if index == 0:
-            scene.update({"title": headline, "quick_open": True})
+            # съёмка в кадре с первой секунды, поэтому заголовок может въехать; обложка берётся, когда он уже стоит
+            scene.update({"title": headline, "quick_open": bool(settings.get("quick_open", False))})
             if settings.get("label"):
                 scene["chip"] = _shorten(settings["label"], 28)
         if words:

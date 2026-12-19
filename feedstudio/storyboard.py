@@ -550,7 +550,7 @@ def build_reel(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         if scene.get("chip"):
             plate = chip(brand, scene["chip"], color, size=max(10, px(34)))
             items.append(Item(plate, brand.margin, y, start=0.0 if immediate else 0.05,
-                              enter="none" if immediate else "slide_left", enter_dur=0.5, exit="none"))
+                              enter="none" if immediate else "slide_right", enter_dur=0.45, exit="none", distance=px(18)))
             y += plate.height + px(26)
         plates = _line_plates(brand, scene["title"], max(16, px(84)), brand.text, fill, room)
         if plates:
