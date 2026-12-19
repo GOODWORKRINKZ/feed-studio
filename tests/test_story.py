@@ -65,6 +65,20 @@ def test_event_copy_is_exact_and_notes_stay_with_their_own_source():
     assert "ещё не был" in board["caption"]
 
 
+def test_story_uses_fast_open_and_activity_chart_only_when_requested():
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    events = [replace(event, at=UNTIL - timedelta(days=index)) for index, event in enumerate(EVENTS[:3])]
+    lines = editorial.storylines(events, prof.editorial, UNTIL)
+    board = digest.story_board(prof, lines, SINCE, UNTIL)
+    assert board["scenes"][0]["quick_open"]
+    assert [scene["type"] for scene in board["scenes"]] == ["story", "outro"]
+    prof.editorial["story"].update(activity_chart=True, quick_open=False)
+    optional = digest.story_board(prof, lines, SINCE, UNTIL)
+    assert not optional["scenes"][0]["quick_open"]
+    assert [scene["type"] for scene in optional["scenes"]] == ["story", "stat", "outro"]
+    assert optional["scenes"][1]["numbers"][0]["source"]
+
+
 def test_usable_respects_privacy_date_used_and_missing_files(tmp_path):
     clips = make_library(tmp_path, [clip("a", ["nav"]), clip("b", ["nav"], privacy="check"), clip("c", ["nav"], day="2026-10-01"),
                                     clip("d", ["nav"]), clip("e", ["bridge"])])

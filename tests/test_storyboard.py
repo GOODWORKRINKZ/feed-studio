@@ -134,3 +134,29 @@ def test_every_stacked_clip_has_its_own_baked_in_reference_badge(tmp_path):
     assert len(assets) == 2 and all(item.badge is not None for item in assets)
     assert all(item.badge.width < item.box[0] for item in assets)
     assert assets[0].badge.tobytes() != assets[1].badge.tobytes()
+
+
+def test_quick_open_shows_the_heading_and_first_clip_at_zero(assets):
+    full = motion.Brand(font=FONT)
+    spec = {"type": "clip", "duration": 6.0, "chip": "ДИАЛОГ", "title": "Поворачивается к гостям",
+            "video": {"path": "clip.mp4", "len": 5}, "points": ["Короткая деталь видео"]}
+    before = storyboard.build_clip(full, spec, assets)
+    assert before[1].start > 0
+    after = storyboard.build_clip(full, dict(spec, quick_open=True), assets)
+    assert all(item.start == 0 and item.enter == "none" for item in after[:4])
+    assert isinstance(after[2], motion.VideoItem) and after[2].badge is not None
+    assert after[4].start > 0, "пункт входит позже, не перекрывая первый кадр"
+
+
+def test_story_pacing_uses_final_text_and_keeps_a_limit(assets):
+    spec = {"type": "story", "duration": 6, "chip": "НАВИГАЦИЯ", "title": "Робот пробует новый маршрут",
+            "widget": {"name": "approach_follow"}, "points": ["Подъезжает к человеку"], "quick_open": True}
+    full = motion.Brand(font=FONT)
+    short = storyboard.build(full, {"scenes": [spec]}, assets)[0]
+    assert short.duration == 6.0 and short.items[2].start == 0
+    line = "Робот находит человека на новом этаже и подъезжает к нему"
+    long = storyboard.build(full, {"scenes": [dict(spec, points=[line] * 3)]}, assets)[0]
+    assert 9.0 < long.duration < 13.0
+    old = storyboard.build(full, {"scenes": [dict(spec, quick_open=False, points=[line] * 3)]}, assets)[0]
+    assert old.duration == 6.0 and old.items[2].start > 0
+    assert storyboard._reading_duration(dict(spec, points=[line] * 12), 6) == 13.0

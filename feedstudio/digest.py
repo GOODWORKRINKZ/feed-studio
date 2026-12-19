@@ -266,8 +266,10 @@ def story_board(
     used_clips: Sequence[str] = (),
     theme: str = "",
 ) -> Dict:
-    """Сюжетный пост (вт/чт): один сюжет недели вглубь. Хук — клип по теме или схема, деталь — ещё клипы
-    или график активности. Сюжет — сильнейший с учётом показанного (штраф задаёт вызывающий через covered)."""
+    """Сюжетный пост (вт/чт): клип или схема сразу, дополнительные кадры — только к тому же событию.
+
+    График активности после сюжета — только по явной настройке профиля.
+    """
     digest = profile.editorial.get("digest", {})
     story_cfg = profile.editorial.get("story", {})
     rules = checks.compile_rules(profile.editorial.get("forbidden_patterns", []))
@@ -282,7 +284,8 @@ def story_board(
     topic_clips, claim_ids = _topic_clips(clips, line, phrases[:3], since, until, used_clips, media_root)
     color = list(line.topic.color) if line.topic.color else None
     scenes: List[Dict] = []
-    hook = {"type": "story", "duration": 6.0, "chip": line.topic.chip, "title": _shorten(phrases[0], 64),
+    hook = {"type": "story", "duration": 6.0, "quick_open": story_cfg.get("quick_open", True),
+            "chip": line.topic.chip, "title": _shorten(phrases[0], 64),
             "points": [_shorten(p, 70) for p in phrases[1:3]], "sources": _finding_sources(line, phrases[:3]),
             "findings": _findings(line, phrases[:3], profile.editorial.get("event_copy", {}))}
     used: List[str] = []
@@ -306,7 +309,7 @@ def story_board(
             detail["color"] = color
         scenes.append(detail)
         used += [c.id for c in rest]
-    else:
+    elif story_cfg.get("activity_chart"):
         day_keys = days(since, until)
         rows = bars(line.per_day(day_keys), day_keys)
         if len([v for _, v in rows if v]) >= 3 and "day_bars" not in json.dumps(hook, ensure_ascii=False):

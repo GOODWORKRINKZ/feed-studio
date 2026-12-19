@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
@@ -92,6 +93,35 @@ def _below(item: Item, gap: int) -> float:
     return item.y + item.sprite.height - item.sprite.info["pad"] + gap
 
 
+def _story_header(brand: Brand, scene: dict, color) -> List[Item]:
+    immediate = scene.get("quick_open", False)
+    plate = Item(chip(brand, scene["chip"], color), brand.margin, 200, start=0 if immediate else 0.05,
+                 enter="none" if immediate else "slide_left", enter_dur=0.5)
+    title = _text_item(brand, scene["title"], 80, brand.text, 290, 0 if immediate else 0.2,
+                       enter="none" if immediate else None, title=True)
+    return [plate, title]
+
+
+def _point_start(scene: dict, index: int) -> float:
+    return (0.48 if scene.get("quick_open") else 0.9) + index * 0.35
+
+
+def _reading_duration(scene: dict, base: float) -> float:
+    """Запас для чтения текста после монтажа, не требование к скорости зрителя."""
+    if not scene.get("quick_open"):
+        return base
+
+    def reading_seconds(text: str) -> float:
+        words = len(re.findall(r"[^\W_]+", text))
+        return max(0.65, words / 3.4)
+
+    ready = reading_seconds(scene["title"])
+    for index, point in enumerate(scene.get("points", [])):
+        ready = max(ready, _point_start(scene, index) + 0.55) + reading_seconds(point)
+    # Меньше базовой длительности не режем; длинный текст требует редактуры, а не стоящей минуту карточки.
+    return max(base, min(13.0, ready + 0.65))
+
+
 def build_title(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     items: List[Item] = []
     if scene.get("mascot"):
@@ -120,25 +150,28 @@ def build_list(brand: Brand, scene: dict, assets: Path) -> List[Item]:
 
 def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     color = tuple(scene.get("color") or brand.accent)
-    plate = chip(brand, scene["chip"], color)
-    items: List[Item] = [Item(plate, brand.margin, 200, start=0.05, enter="slide_left", enter_dur=0.5)]
-    title = _text_item(brand, scene["title"], 80, brand.text, 290, 0.2, title=True)
-    items.append(title)
+    items = _story_header(brand, scene, color)
+    title = items[1]
     panel_y = int(title.y + title.sprite.height - title.sprite.info["pad"]) + 36
     panel_h = 640
+    immediate = scene.get("quick_open", False)
+    panel_start = 0.0 if immediate else 0.35
+    panel_enter = "none" if immediate else "zoom"
     if scene.get("widget"):
         widget = scene["widget"]
         factory = WIDGETS[widget["name"]]
         fn = factory(brand, brand.content_width, panel_h, **widget.get("params", {}))
-        items.append(DrawItem(None, brand.margin, panel_y, start=0.35, enter="zoom", enter_dur=0.6, fn=fn))
+        items.append(DrawItem(None, brand.margin, panel_y, start=panel_start, enter=panel_enter, enter_dur=0.6, fn=fn))
     elif scene.get("mascot"):
-        mascot = _mascot(brand, assets, scene["mascot"], panel_y + panel_h / 2 - 105, 0.35)
+        mascot = _mascot(brand, assets, scene["mascot"], panel_y + panel_h / 2 - 105, panel_start)
+        if immediate:
+            mascot.enter = "none"
         items.append(mascot)
     elif scene.get("photo"):
         path = Path(scene["photo"]["path"] if isinstance(scene["photo"], dict) else scene["photo"])
         if not path.is_absolute():
             path = assets / path
-        items.append(PhotoItem(None, brand.margin, panel_y, start=0.35, enter="zoom", enter_dur=0.6, path=str(path),
+        items.append(PhotoItem(None, brand.margin, panel_y, start=panel_start, enter=panel_enter, enter_dur=0.6, path=str(path),
                                box=(brand.content_width, panel_h), pan_duration=float(scene["duration"]), background=brand.panel,
                                badge=_media_badge(brand, evidence.ILLUSTRATION.upper(), brand.content_width)))
     else:
@@ -147,7 +180,7 @@ def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     for index, point in enumerate(scene.get("points", [])):
         dim = point.startswith("~")
         text = point.lstrip("~ ")
-        start = 0.9 + index * 0.35
+        start = _point_start(scene, index)
         bullet = text_sprite(brand, "•", 56, color if not dim else brand.dim, shadow=False)
         items.append(Item(bullet, brand.margin - bullet.info["pad"], y - 8 - bullet.info["pad"], start=start, enter="pop", enter_dur=0.4))
         item = _text_item(brand, text, 44, brand.dim if dim else brand.text, y, start,
@@ -212,9 +245,8 @@ def _media_badge(brand: Brand, label: str, width: int):
 def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     """Рубрика, заголовок, настоящее видео в рамке и подписи. Звук клипа не берётся (приватность)."""
     color = tuple(scene.get("color") or brand.accent)
-    items: List[Item] = [Item(chip(brand, scene["chip"], color), brand.margin, 200, start=0.05, enter="slide_left", enter_dur=0.5)]
-    title = _text_item(brand, scene["title"], 80, brand.text, 290, 0.2, title=True)
-    items.append(title)
+    items = _story_header(brand, scene, color)
+    title = items[1]
     videos = scene["video"] if isinstance(scene["video"], list) else [scene["video"]]
     width = brand.content_width
     y = _below(title, 40)
@@ -223,8 +255,10 @@ def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         if not path.is_absolute():
             path = assets / path
         height = int(width * video.get("aspect", 9 / 16)) // 2 * 2  # чётная сторона: так любят кодеки 4:2:0
-        start = 0.3 + index * 0.45
-        clip = VideoItem(None, brand.margin, y, start=start, enter="zoom" if index == 0 else "slide_left", enter_dur=0.6,
+        immediate = scene.get("quick_open") and index == 0
+        start = 0.0 if immediate else 0.3 + index * 0.45
+        enter = "none" if immediate else "zoom" if index == 0 else "slide_left"
+        clip = VideoItem(None, brand.margin, y, start=start, enter=enter, enter_dur=0.6,
                          path=str(path), clip_start=float(video.get("start", 0)),
                          clip_len=float(video.get("len", scene["duration"])), box=(width, height), fps=brand.fps,
                          speed=float(video.get("speed", 1.0)), badge=_media_badge(brand, evidence.clip_mark(video), width))
@@ -235,7 +269,7 @@ def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     clips_count = len(items) - 2
     yy = y + 36
     for index, point in enumerate(scene.get("points", [])):
-        start = 0.9 + index * 0.35
+        start = _point_start(scene, index)
         bullet = text_sprite(brand, "•", 56, color, shadow=False)
         items.append(Item(bullet, brand.margin - bullet.info["pad"], yy - 8 - bullet.info["pad"], start=start, enter="pop", enter_dur=0.4))
         item = _text_item(brand, point, 44, brand.text, yy, start, max_width=brand.content_width - 50, x=brand.margin + 44, enter="slide_left")
@@ -355,6 +389,8 @@ def build(brand: Brand, board: dict, assets: Path) -> List[Scene]:
         _require_sources(spec)
         items = BUILDERS[kind](brand, spec, assets)
         duration = float(spec["duration"])
+        if kind in ("story", "clip"):
+            duration = _reading_duration(spec, duration)
         for item in items:
             # маскот доигрывает до конца: «2027» на лице не должен обрываться сменой кадра
             if isinstance(item, GifItem) and item.play_full:
