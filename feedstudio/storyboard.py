@@ -29,6 +29,7 @@ from .motion import (
     TypeItem,
     chip,
     gif_frames,
+    led_text_sprite,
     text_sprite,
 )
 
@@ -52,14 +53,19 @@ def _require_sources(scene: dict) -> None:
             raise StoryboardError(f"сцена {scene.get('type')}: число {number.get('value')} без источника")
 
 
-def _text_item(brand: Brand, text: str, size: int, color, y: float, start: float, max_width=None, enter="fade_up", align="left", x=None, **kw) -> Item:
-    sprite = text_sprite(brand, text, size, color, max_width=max_width or brand.content_width, align=align)
+def _text_item(brand: Brand, text: str, size: int, color, y: float, start: float, max_width=None, enter=None, align="left", x=None, title=False, **kw) -> Item:
+    """Текстовый элемент. title=True и тема с LED-заголовками — текст точками, как лицо робота."""
+    width = max_width or brand.content_width
+    if title and brand.title_style == "led":
+        sprite = led_text_sprite(brand, text, size, color, max_width=width)
+    else:
+        sprite = text_sprite(brand, text, size, color, max_width=width, align=align)
     pad = sprite.info["pad"]
     if x is None:
         x = brand.margin - pad if align == "left" else (brand.width - sprite.width) / 2
     else:
         x = x - pad
-    return Item(sprite, x, y - pad, start=start, enter=enter, **kw)
+    return Item(sprite, x, y - pad, start=start, enter=enter or brand.enter, **kw)
 
 
 def _mascot(brand: Brand, assets: Path, spec: dict, y: float, start: float, scale: int = 3) -> GifItem:
@@ -68,20 +74,28 @@ def _mascot(brand: Brand, assets: Path, spec: dict, y: float, start: float, scal
     return GifItem(None, (brand.width - width) / 2, y, start=start, enter="pop", enter_dur=0.6, frames=frames, durations=durations)
 
 
+def _below(item: Item, gap: int) -> float:
+    """y сразу под элементом (без поля под тень): раскладка не зависит от высоты заголовка."""
+    return item.y + item.sprite.height - item.sprite.info["pad"] + gap
+
+
 def build_title(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     items: List[Item] = []
     if scene.get("mascot"):
         items.append(_mascot(brand, assets, scene["mascot"], 520, 0.1))
-    items.append(_text_item(brand, scene["kicker"], 44, brand.accent, 860, 0.35) if scene.get("kicker") else None)
-    items.append(_text_item(brand, scene["title"], 128, brand.text, 930, 0.5, enter="slide_left"))
+    if scene.get("kicker"):
+        items.append(_text_item(brand, scene["kicker"], 44, brand.accent, 860, 0.35))
+    title = _text_item(brand, scene["title"], 128, brand.text, 930, 0.5, enter="slide_left", title=True)
+    items.append(title)
     if scene.get("subtitle"):
-        items.append(_text_item(brand, scene["subtitle"], 52, brand.dim, 1250, 0.85))
-    return [item for item in items if item]
+        items.append(_text_item(brand, scene["subtitle"], 52, brand.dim, _below(title, 24), 0.85))
+    return items
 
 
 def build_list(brand: Brand, scene: dict, assets: Path) -> List[Item]:
-    items: List[Item] = [_text_item(brand, scene["title"], 84, brand.text, 360, 0.1)]
-    y = 700
+    title = _text_item(brand, scene["title"], 84, brand.text, 360, 0.1, title=True)
+    items: List[Item] = [title]
+    y = max(700, _below(title, 120))
     for index, point in enumerate(scene["points"]):
         start = 0.55 + index * 0.45
         dot = text_sprite(brand, "•", 84, brand.rainbow[(index * 2) % len(brand.rainbow)], shadow=False)
@@ -95,10 +109,9 @@ def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     color = tuple(scene.get("color") or brand.accent)
     plate = chip(brand, scene["chip"], color)
     items: List[Item] = [Item(plate, brand.margin, 200, start=0.05, enter="slide_left", enter_dur=0.5)]
-    title = _text_item(brand, scene["title"], 80, brand.text, 290, 0.2)
+    title = _text_item(brand, scene["title"], 80, brand.text, 290, 0.2, title=True)
     items.append(title)
-    title_lines = title.sprite.info["lines"]
-    panel_y = 290 + title_lines * 90 + 50
+    panel_y = int(title.y + title.sprite.height - title.sprite.info["pad"]) + 36
     panel_h = 640
     widget = scene["widget"]
     factory = WIDGETS[widget["name"]]
@@ -150,9 +163,10 @@ def build_outro(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     items: List[Item] = []
     if scene.get("mascot"):
         items.append(_mascot(brand, assets, scene["mascot"], 560, 0.05))
-    items.append(_text_item(brand, scene.get("title", brand.name), 120, brand.accent, 880, 0.3, align="center", enter="pop", exit="none"))
+    title = _text_item(brand, scene.get("title", brand.name), 120, brand.accent, 880, 0.3, align="center", enter="pop", exit="none", title=True)
+    items.append(title)
     if scene.get("subtitle"):
-        items.append(_text_item(brand, scene["subtitle"], 48, brand.text, 1060, 0.6, align="center", exit="none"))
+        items.append(_text_item(brand, scene["subtitle"], 48, brand.text, _below(title, 30), 0.6, align="center", exit="none"))
     return items
 
 

@@ -19,7 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import motion, storyboard
+from . import motion, storyboard, themes
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -38,9 +38,12 @@ def load_brand(path: Path) -> motion.Brand:
     return motion.Brand(**data)
 
 
-def build_video(board: Path, brand: Path, assets: Path) -> motion.Video:
-    brand_obj = load_brand(brand)
-    scenes = storyboard.build(brand_obj, storyboard.load(board), Path(assets))
+def build_video(board: Path, brand: Path, assets: Path, theme: str = "") -> motion.Video:
+    """Ролик по раскадровке. Тема: аргумент > поле `theme` раскадровки > `pick` по её id."""
+    board_data = storyboard.load(board)
+    name = theme or board_data.get("theme") or themes.pick(board_data.get("id", str(board)))
+    brand_obj = themes.apply(load_brand(brand), name)
+    scenes = storyboard.build(brand_obj, board_data, Path(assets))
     return motion.Video(brand_obj, scenes)
 
 
@@ -75,20 +78,20 @@ def music_args(music: Path, video_duration: float, xfade: float = 1.5) -> list:
 
 
 def cmd_chunk(args) -> int:
-    video = build_video(args.board, args.brand, args.assets)
+    video = build_video(args.board, args.brand, args.assets, args.theme)
     video.render(Path(args.out), crf=args.crf, preset=args.preset, frame_range=(args.first, args.last))
     return 0
 
 
 def cmd_frame(args) -> int:
-    video = build_video(args.board, args.brand, args.assets)
+    video = build_video(args.board, args.brand, args.assets, args.theme)
     video.frame_at(args.at).save(args.out)
     return 0
 
 
 def cmd_render(args) -> int:
     started = time.time()
-    video = build_video(args.board, args.brand, args.assets)
+    video = build_video(args.board, args.brand, args.assets, args.theme)
     fps = video.brand.fps
     total = int(round(video.duration * fps))
     workers = max(1, min(args.workers, total // fps or 1))
@@ -101,7 +104,7 @@ def cmd_render(args) -> int:
             sys.executable, "-m", "feedstudio.cli", "chunk", str(args.board), str(segment),
             "--brand", str(args.brand), "--assets", str(args.assets),
             "--first", str(bounds[index]), "--last", str(bounds[index + 1]),
-            "--crf", str(args.crf), "--preset", args.preset,
+            "--crf", str(args.crf), "--preset", args.preset, "--theme", video.brand.theme,
         ]
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]))
         procs.append((segment, subprocess.Popen(cmd, env=env)))
@@ -121,7 +124,7 @@ def cmd_render(args) -> int:
     if code != 0:
         print("склейка не удалась", file=sys.stderr)
         return code
-    print(f"готово: {args.out} — {video.duration:.1f} с, {total} кадров, {workers} процессов, {time.time() - started:.0f} с")
+    print(f"готово: {args.out} — {video.duration:.1f} с, {total} кадров, тема {video.brand.theme}, {workers} процессов, {time.time() - started:.0f} с")
     return 0
 
 
@@ -136,6 +139,7 @@ def main(argv=None) -> int:
         p.add_argument("--assets", type=Path, required=True)
         p.add_argument("--crf", type=int, default=20)
         p.add_argument("--preset", default="medium")
+        p.add_argument("--theme", default="", help="neon | blueprint | led | paper; пусто — из раскадровки или по её id")
         if name == "render":
             p.add_argument("--music", type=Path)
             p.add_argument("--workers", type=int, default=4)

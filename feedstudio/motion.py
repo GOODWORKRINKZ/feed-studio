@@ -95,6 +95,18 @@ class Brand:
     name: str = "РОББОКС"
     handle: str = "@robbox_project"
     margin: int = 84
+    # --- тема оформления (feedstudio.themes): фон, панели, заголовки, движение
+    theme: str = "neon"
+    bg_style: str = "glow"  # glow | blueprint | led | paper
+    panel_fill_alpha: int = 215
+    panel_outline: Tuple[int, int, int, int] = (255, 255, 255, 30)
+    panel_grid: Tuple[int, int, int, int] = (255, 255, 255, 12)
+    panel_dashed: bool = False
+    title_style: str = "text"  # text | led
+    enter: str = "fade_up"
+    shadow: bool = True
+    dot_off: Color = (44, 46, 56)
+    track: Tuple[int, int, int, int] = (255, 255, 255, 40)
 
     @property
     def content_width(self) -> int:
@@ -202,6 +214,7 @@ def text_sprite(
     tracking: int = 0,
 ) -> Image.Image:
     """Текст в прозрачном спрайте; поле `pad` вокруг — под тень. Позиционировать по `sprite.info['pad']`."""
+    shadow = shadow and brand.shadow
     fnt = font(brand.font, size)
     lines = wrap_lines(text, fnt, max_width)
     ascent, descent = fnt.getmetrics()
@@ -238,6 +251,48 @@ def text_sprite(
         composite(base, shade, 0, 5)
         base.alpha_composite(sprite)
         sprite = base
+    sprite.info["pad"] = pad
+    sprite.info["lines"] = len(lines)
+    return static(sprite)
+
+
+def led_text_sprite(
+    brand: Brand,
+    text: str,
+    height: int,
+    color: Color,
+    max_width: Optional[int] = None,
+    rows: int = 15,
+) -> Image.Image:
+    """Текст точками LED-матрицы: глифы растром без сглаживания, каждый пиксель — светящаяся точка.
+
+    height — высота строки на экране; rows — сколько «светодиодов» в высоту строки.
+    """
+    pitch = max(3, height // rows)
+    fnt = font(brand.font, rows)
+    max_cells = None if max_width is None else max_width // pitch
+    lines = wrap_lines(text, fnt, max_cells)
+    top = fnt.getbbox("НЁЙ")[1]  # внутренний отступ шрифта над заглавными — в матрице он лишний
+    ascent, descent = fnt.getmetrics()
+    step = int(round(rows * 1.18))
+    mask_w = int(max(fnt.getlength(line) for line in lines)) + 4
+    mask_h = step * (len(lines) - 1) + (ascent - top) + descent + 2
+    mask = Image.new("1", (mask_w, mask_h), 0)
+    draw = ImageDraw.Draw(mask)
+    draw.fontmode = "1"
+    for index, line in enumerate(lines):
+        draw.text((1, index * step - top + 1), line, font=fnt, fill=1)
+    on_dot = disc(max(1, int(pitch * 0.42)), color, glow=0.9)
+    off_dot = disc(max(1, int(pitch * 0.30)), tuple(int(c * 0.10) for c in color))
+    pad = on_dot.width
+    sprite = Image.new("RGBA", (mask.width * pitch + 2 * pad, mask.height * pitch + 2 * pad), (0, 0, 0, 0))
+    pixels = mask.load()
+    for y in range(mask.height):
+        for x in range(mask.width):
+            dot = on_dot if pixels[x, y] else off_dot
+            cx = pad + x * pitch + pitch / 2
+            cy = pad + y * pitch + pitch / 2
+            sprite.alpha_composite(dot, (int(cx - dot.width / 2), int(cy - dot.height / 2)))
     sprite.info["pad"] = pad
     sprite.info["lines"] = len(lines)
     return static(sprite)
@@ -479,10 +534,10 @@ def _blob(radius: int, color: Color, strength: float) -> Image.Image:
 
 
 class Background:
-    """Градиент, сетка точек и медленные пятна света.
+    """Фон темы: градиент, узор (сетка, миллиметровка, диоды) и медленные пятна света.
 
-    Пятна мягкие, поэтому считаются в 1/4 разрешения и обновляются раз в STEP кадров:
-    кадр собирается в RGB, без полноразмерного смешения RGBA.
+    Пятна мягкие, поэтому считаются в 1/4 разрешения и обновляются раз в STEP кадров;
+    узор статичный и прибавляется (на светлой «бумаге» — вычитается) к RGB-кадру.
     """
 
     LOW = 4
@@ -496,29 +551,69 @@ class Background:
         bottom = np.array(brand.bg2, np.float32)
         gradient = top + (bottom - top) * (ys**1.8)
         gradient = np.repeat(gradient, width, axis=1)
-        xs = np.linspace(-1, 1, width, dtype=np.float32)[None, :]
-        yv = np.linspace(-1, 1, height, dtype=np.float32)[:, None]
-        vignette = 1 - 0.45 * np.clip(xs**2 * 0.9 + yv**2 * 0.6 - 0.25, 0, 1)
-        gradient = gradient * vignette[..., None]
+        if brand.bg_style != "paper":
+            xs = np.linspace(-1, 1, width, dtype=np.float32)[None, :]
+            yv = np.linspace(-1, 1, height, dtype=np.float32)[:, None]
+            vignette = 1 - 0.45 * np.clip(xs**2 * 0.9 + yv**2 * 0.6 - 0.25, 0, 1)
+            gradient = gradient * vignette[..., None]
         self.base = Image.fromarray(gradient.clip(0, 255).astype(np.uint8)).convert("RGBA")
-        self.blobs = [
+        self.blobs = self._blobs()
+        self.pattern, self.subtract = self._pattern()
+        self._cache_key = None
+        self._cache = None
+
+    def _blobs(self):
+        brand = self.brand
+        if brand.bg_style == "paper":
+            return [
+                (_blob(80, brand.accent, 0.10), 0.20, 0.25, 0.10, 0.06, 0.15),
+                (_blob(70, brand.accent2, 0.10), 0.85, 0.75, 0.10, 0.08, 0.13),
+            ]
+        if brand.bg_style == "blueprint":
+            return [
+                (_blob(90, (60, 120, 220), 0.30), 0.30, 0.35, 0.15, 0.10, 0.18),
+                (_blob(70, (90, 200, 255), 0.16), 0.75, 0.70, 0.12, 0.10, 0.15),
+            ]
+        if brand.bg_style == "led":
+            return [
+                (_blob(70, brand.accent, 0.16), 0.25, 0.25, 0.15, 0.10, 0.20),
+                (_blob(60, brand.accent2, 0.12), 0.80, 0.78, 0.15, 0.10, 0.17),
+            ]
+        return [
             (_blob(70, brand.accent2, 0.30), 0.25, 0.30, 0.18, 0.10, 0.23),
             (_blob(60, brand.accent, 0.22), 0.80, 0.62, 0.15, 0.12, 0.19),
             (_blob(55, brand.rainbow[0], 0.20), 0.30, 0.85, 0.20, 0.08, 0.17),
         ]
-        self.grain = self._grain()
-        self._cache_key = None
-        self._cache = None
 
-    def _grain(self) -> Image.Image:
-        """Сетка редких точек — «технический» фон, как миллиметровка (прибавляется к RGB)."""
-        layer = Image.new("RGB", (self.brand.width, self.brand.height), (0, 0, 0))
+    def _pattern(self):
+        """Статичный узор темы (RGB) и способ наложения: прибавить или вычесть."""
+        brand = self.brand
+        width, height = brand.width, brand.height
+        layer = Image.new("RGB", (width, height), (0, 0, 0))
         draw = ImageDraw.Draw(layer)
+        if brand.bg_style == "blueprint":
+            for x in range(0, width, 24):
+                draw.line((x, 0, x, height), fill=(14, 22, 34) if x % 120 else (34, 52, 78), width=1)
+            for y in range(0, height, 24):
+                draw.line((0, y, width, y), fill=(14, 22, 34) if y % 120 else (34, 52, 78), width=1)
+            return layer, False
+        if brand.bg_style == "led":
+            for y in range(6, height, 14):
+                for x in range(6, width, 14):
+                    draw.point((x, y), fill=(22, 18, 12))
+                    draw.point((x + 1, y), fill=(14, 11, 8))
+            return layer, False
+        if brand.bg_style == "paper":
+            step = 32
+            for y in range(step // 2, height, step):
+                for x in range(step // 2, width, step):
+                    draw.point((x, y), fill=(26, 26, 26))
+            return layer, True
         step = 36
-        for y in range(step // 2, self.brand.height, step):
-            for x in range(step // 2, self.brand.width, step):
+        for y in range(step // 2, height, step):
+            for x in range(step // 2, width, step):
                 draw.point((x, y), fill=(16, 16, 16))
-        return layer
+        return layer, False
 
     def frame(self, t: float) -> Image.Image:
         key = int(t * self.brand.fps) // self.STEP
@@ -531,7 +626,10 @@ class Background:
                 y = (cy + ay * math.cos(tt * speed * 2 * math.pi / 7 + index * 2)) * height
                 composite(low, sprite, x - sprite.width / 2, y - sprite.height / 2)
             full = low.convert("RGB").resize((self.brand.width, self.brand.height), RS.BILINEAR)
-            self._cache = ImageChops.add(full, self.grain)
+            if self.subtract:
+                self._cache = ImageChops.subtract(full, self.pattern)
+            else:
+                self._cache = ImageChops.add(full, self.pattern)
             self._cache_key = key
         return self._cache.copy()
 
@@ -547,7 +645,7 @@ class Chrome:
         span = brand.content_width
         gap = span / (count - 1)
         for index in range(count):
-            color = brand.rainbow[(index // 2) % len(brand.rainbow)] if index % 2 == 0 else (44, 46, 56)
+            color = brand.rainbow[(index // 2) % len(brand.rainbow)] if index % 2 == 0 else brand.dot_off
             self.dots.append((brand.margin + index * gap, disc(9, color, glow=0.9 if index % 2 == 0 else 0.0)))
         handle = text_sprite(brand, brand.handle, 34, brand.dim, shadow=False)
         mark = text_sprite(brand, brand.name, 44, brand.accent, shadow=False)
@@ -571,7 +669,7 @@ class Chrome:
         elapsed = t
         for duration in self.durations:
             seg_w = (width_all - gap * (len(self.durations) - 1)) * duration / total
-            draw.rounded_rectangle((x, 2, x + seg_w, 8), radius=3, fill=(255, 255, 255, 40))
+            draw.rounded_rectangle((x, 2, x + seg_w, 8), radius=3, fill=brand.track)
             fill = clamp(elapsed / duration)
             if fill > 0:
                 draw.rounded_rectangle((x, 2, x + max(6, seg_w * fill), 8), radius=3, fill=brand.text + (225,))

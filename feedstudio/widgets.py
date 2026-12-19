@@ -71,13 +71,33 @@ def prefix(points: Sequence[Point], s: float) -> List[Point]:
 
 
 def panel(brand: Brand, width: int, height: int, grid: int = 48) -> Image.Image:
-    base = rounded_rect(width, height, 36, brand.panel + (215,), (255, 255, 255, 30), 2)
+    """Подложка схемы в стиле темы: заливка, сетка, обводка (на «чертеже» — пунктиром)."""
+    outline = None if brand.panel_dashed else brand.panel_outline
+    base = rounded_rect(width, height, 36, brand.panel + (brand.panel_fill_alpha,), outline, 2)
     draw = ImageDraw.Draw(base)
     for x in range(grid, width, grid):
-        draw.line((x, 18, x, height - 18), fill=(255, 255, 255, 12), width=1)
+        draw.line((x, 18, x, height - 18), fill=brand.panel_grid, width=1)
     for y in range(grid, height, grid):
-        draw.line((18, y, width - 18, y), fill=(255, 255, 255, 12), width=1)
-    return base
+        draw.line((18, y, width - 18, y), fill=brand.panel_grid, width=1)
+    if brand.panel_dashed:
+        color = brand.panel_outline
+        r = 36
+        for x in range(r, width - r, 22):
+            draw.line((x, 1, min(x + 12, width - r), 1), fill=color, width=2)
+            draw.line((x, height - 2, min(x + 12, width - r), height - 2), fill=color, width=2)
+        for y in range(r, height - r, 22):
+            draw.line((1, y, 1, min(y + 12, height - r)), fill=color, width=2)
+            draw.line((width - 2, y, width - 2, min(y + 12, height - r)), fill=color, width=2)
+        for box, start in (((1, 1, 2 * r, 2 * r), 180), ((width - 2 * r - 2, 1, width - 2, 2 * r), 270),
+                           ((width - 2 * r - 2, height - 2 * r - 2, width - 2, height - 2), 0),
+                           ((1, height - 2 * r - 2, 2 * r, height - 2), 90)):
+            draw.arc(box, start, start + 90, fill=color, width=2)
+    return static(base)
+
+
+def ink(brand: Brand, alpha: int) -> Tuple[int, int, int, int]:
+    """Цвет линий и силуэтов поверх панели: светлый на тёмной теме, тёмный на «бумаге»."""
+    return tuple(brand.text) + (alpha,)
 
 
 def robot_sprite(brand: Brand, size: int = 58) -> Image.Image:
@@ -240,7 +260,7 @@ def guests_tour(brand: Brand, width: int, height: int) -> Callable[[float], Imag
         "холл": (width * 0.22, height * 0.50, width * 0.78, height - 40),
     }
     for name, (x0, y0, x1, y1) in rooms.items():
-        draw.rounded_rectangle((x0, y0, x1, y1), radius=22, outline=(255, 255, 255, 60), width=3)
+        draw.rounded_rectangle((x0, y0, x1, y1), radius=22, outline=ink(brand, 70), width=3)
         tag = label(brand, name, 30, brand.dim)
         composite(base, tag, x0 + 14, y0 + 8)
     street = label(brand, "улица", 28, brand.hot)
@@ -308,8 +328,8 @@ def nickname_anneal(brand: Brand, width: int, height: int, meetings: int = 5) ->
     ss = 3
     big = Image.new("RGBA", (int(width * ss), int(height * ss)), (0, 0, 0, 0))
     bd = ImageDraw.Draw(big)
-    bd.ellipse(((cx - 62) * ss, (cy - 150) * ss, (cx + 62) * ss, (cy - 26) * ss), fill=(255, 255, 255, 40))
-    bd.rounded_rectangle(((cx - 112) * ss, (cy - 6) * ss, (cx + 112) * ss, (cy + 150) * ss), radius=90 * ss, fill=(255, 255, 255, 40))
+    bd.ellipse(((cx - 62) * ss, (cy - 150) * ss, (cx + 62) * ss, (cy - 26) * ss), fill=ink(brand, 40))
+    bd.rounded_rectangle(((cx - 112) * ss, (cy - 6) * ss, (cx + 112) * ss, (cy + 150) * ss), radius=90 * ss, fill=ink(brand, 40))
     base.alpha_composite(big.resize((width, height), RS.LANCZOS))
     head = label(brand, "кличка", 30, brand.dim)
     composite(base, head, width * 0.46, height * 0.10)
@@ -373,7 +393,7 @@ def ceiling_markers(brand: Brand, width: int, height: int, count: int = 52) -> C
     for index in range(count):
         r, c = divmod(index, cols)
         cells.append((60 + c * gx, 70 + r * gy))
-    tag_off = rounded_rect(30, 30, 6, (255, 255, 255, 60))
+    tag_off = rounded_rect(30, 30, 6, ink(brand, 60))
     tag_on = rounded_rect(30, 30, 6, brand.accent2 + (255,))
     robot = robot_sprite(brand, 50)
     path = [(70.0, height * 0.82), (width - 70.0, height * 0.82)]
