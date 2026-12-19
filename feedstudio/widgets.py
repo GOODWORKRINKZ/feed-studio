@@ -472,3 +472,26 @@ def day_bars(brand: Brand, width: int, height: int, data: Sequence[Tuple[str, in
         return canvas
 
     return draw_frame
+
+
+# --------------------------------------------------------------------------- одна большая цифра
+
+
+def big_number(brand: Brand, width: int, height: int, value: int = 0, caption: str = "") -> Callable[[float], Image.Image]:
+    """Большое число по центру панели и подпись под ним — когда для графика мало точек."""
+    base = panel(brand, width, height)
+    label_sprite = text_sprite(brand, caption, 40, brand.dim, shadow=False) if caption else None
+    cache: dict = {}
+
+    def draw_frame(t: float) -> Image.Image:
+        canvas = base.copy()
+        shown = int(round(value * ease_out_cubic(phase(t, 0.2, 1.0))))
+        if shown not in cache:
+            cache[shown] = text_sprite(brand, str(shown), 260, brand.accent, shadow=False)
+        sprite = cache[shown]
+        composite(canvas, sprite, (width - sprite.width) / 2, height * 0.42 - sprite.height / 2)
+        if label_sprite is not None:
+            composite(canvas, label_sprite, (width - label_sprite.width) / 2, height * 0.72, phase(t, 0.6, 0.4))
+        return canvas
+
+    return draw_frame

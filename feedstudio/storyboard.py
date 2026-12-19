@@ -48,6 +48,7 @@ WIDGETS: Dict[str, Callable] = {
     "nickname_anneal": widgets.nickname_anneal,
     "ceiling_markers": widgets.ceiling_markers,
     "day_bars": widgets.day_bars,
+    "big_number": widgets.big_number,
 }
 
 

@@ -69,7 +69,8 @@ def bars(per_day: Sequence[int], day_keys: Sequence[str], max_bars: int = 14) ->
         rows.pop(0)
     while rows and rows[-1][1] == 0:
         rows.pop()
-    if len(rows) > max_bars:  # длинная пауза посередине: оставляем только месяцы с работой
+    zeros = sum(1 for row in rows if row[1] == 0)
+    if len(rows) > max_bars or zeros * 2 > len(rows):  # длинные паузы: показываем только месяцы с работой
         rows = [row for row in rows if row[1] > 0][-max_bars:]
     return rows
 
@@ -121,6 +122,12 @@ def weekly_board(
             scene["widget"] = {"name": line.topic.widget}
         elif line.topic.mascot:
             scene["mascot"] = _mascot_spec(line.topic.mascot)
+        elif len([v for _, v in bars(line.per_day(days(since, until)), days(since, until)) if v]) < 3:
+            # мало точек для графика — одна большая цифра честнее нелепого столбика
+            count = len([e for e in line.events if e.kind not in ("photo", "video")])
+            scene["widget"] = {"name": "big_number", "params": {
+                "value": count, "caption": _plural(count, "изменение", "изменения", "изменений") + " по теме"}}
+            scene["numbers"] = [{"value": count, "source": ", ".join(line.sources[:3]) or line.topic.id}]
         else:
             per_day = line.per_day(days(since, until))
             scene["widget"] = {"name": "day_bars", "params": {"data": bars(per_day, days(since, until)),

@@ -78,7 +78,8 @@ def apply(brand: Brand, name: str) -> Brand:
     """Бренд в теме `name`. Неизвестная тема — ошибка с перечнем известных."""
     if name not in THEMES:
         raise ValueError(f"тема {name!r} неизвестна; есть {sorted(THEMES)}")
-    return dataclasses.replace(brand, theme=name, **THEMES[name])
+    changes = {key: value for key, value in THEMES[name].items() if key not in brand.locked}
+    return dataclasses.replace(brand, theme=name, **changes)
 
 
 def pick(key: str, allowed: Optional[Sequence[str]] = None) -> str:

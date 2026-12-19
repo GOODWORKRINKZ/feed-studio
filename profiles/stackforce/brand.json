@@ -38,5 +38,10 @@
    255,
    0
   ]
+ ],
+ "locked": [
+  "accent",
+  "accent2",
+  "rainbow"
  ]
 }

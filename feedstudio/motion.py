@@ -107,6 +107,7 @@ class Brand:
     shadow: bool = True
     dot_off: Color = (44, 46, 56)
     track: Tuple[int, int, int, int] = (255, 255, 255, 40)
+    locked: Tuple[str, ...] = ()  # цвета бренда, которые тема не перекрашивает (фирменный акцент канала)
 
     @property
     def content_width(self) -> int:
