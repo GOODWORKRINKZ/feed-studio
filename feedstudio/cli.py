@@ -3,6 +3,7 @@
     python -m feedstudio.cli render board.json out.mp4 --brand brand.json --assets DIR [--music track.mp3] [--workers 4]
     python -m feedstudio.cli frame  board.json out.png --brand brand.json --assets DIR --at 12.5
     python -m feedstudio.cli album  --profile P --folder DIR --out board.json [--caption-out post.html]
+    python -m feedstudio.cli reel   --profile P --folder DIR --out board.json [--caption-out post.html] [--pick a.mp4@2.5,b.mp4]
     python -m feedstudio.cli story  --profile P --since S --until U --out board.json [--media DIR] [--ledger L] [--write]
                                     (код 3 — сюжета нет, слот пропускается)
 
@@ -23,7 +24,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import album, digest, editorial, ledger, library, motion, profile, sources, storyboard, themes, writer
+from . import album, digest, editorial, ledger, library, motion, profile, reel, sources, storyboard, themes, writer
 from .events import parse_time
 from .sources import folder, jsonl
 
@@ -84,9 +85,22 @@ def music_args(music: Path, video_duration: float, xfade: float = 1.5, offset: f
     return args
 
 
+DEFAULT_CRF = 20
+
+
+def board_crf(args) -> int:
+    """Качество кодирования: аргумент > поле `crf` раскадровки > 20.
+
+    Графике на ровном фоне хватает малого файла и при 20; съёмке на весь кадр раскадровка просит больше:
+    детальнее исходника ролик не станет, а файл выходит вдвое легче."""
+    if args.crf is not None:
+        return args.crf
+    return int(storyboard.load(args.board).get("crf", DEFAULT_CRF))
+
+
 def cmd_chunk(args) -> int:
     video = build_video(args.board, args.brand, args.assets, args.theme)
-    video.render(Path(args.out), crf=args.crf, preset=args.preset, frame_range=(args.first, args.last))
+    video.render(Path(args.out), crf=board_crf(args), preset=args.preset, frame_range=(args.first, args.last))
     return 0
 
 
@@ -101,6 +115,7 @@ def cmd_render(args) -> int:
     video = build_video(args.board, args.brand, args.assets, args.theme)
     fps = video.brand.fps
     total = int(round(video.duration * fps))
+    crf = board_crf(args)
     workers = max(1, min(args.workers, total // fps or 1))
     bounds = [round(total * i / workers) for i in range(workers + 1)]
     tmp = Path(tempfile.mkdtemp(prefix="feedstudio_"))
@@ -111,7 +126,7 @@ def cmd_render(args) -> int:
             sys.executable, "-m", "feedstudio.cli", "chunk", str(args.board), str(segment),
             "--brand", str(args.brand), "--assets", str(args.assets),
             "--first", str(bounds[index]), "--last", str(bounds[index + 1]),
-            "--crf", str(args.crf), "--preset", args.preset, "--theme", video.brand.theme,
+            "--crf", str(crf), "--preset", args.preset, "--theme", video.brand.theme,
         ]
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]))
         procs.append((segment, subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL)))
@@ -141,8 +156,12 @@ def cmd_render(args) -> int:
     cover = cover_path(Path(args.out))
     poster = video.poster_time()
     video.frame_at(poster).save(cover, quality=90)
-    print(f"готово: {args.out} — {video.duration:.1f} с, {total} кадров, тема {video.brand.theme}, {workers} процессов, {time.time() - started:.0f} с")
+    print(f"готово: {args.out} — {video.duration:.1f} с, {total} кадров, тема {video.brand.theme}, crf {crf}, "
+          f"{workers} процессов, {time.time() - started:.0f} с")
     print(f"обложка: {cover} (кадр {poster:.2f} с)")
+    pruned = motion.prune_clip_cache()
+    if pruned:
+        print(f"кэш кадров: убрано давних клипов — {pruned}")
     return 0
 
 
@@ -209,12 +228,8 @@ def cmd_album(args) -> int:
         until = parse_time(args.until) if args.until else datetime.now(timezone.utc)
         if since > until:
             raise ValueError("начало окна позже конца")
-        specs = ([{"path": str(path.resolve())} for path in args.folder] if args.folder
-                 else [item for item in prof.sources if item.get("type") == "folder"])
-        if not specs:
-            raise ValueError("укажи --folder или источник folder в профиле")
         events = []
-        for spec in specs:
+        for spec in _folder_specs(prof, args.folder):
             path = (prof.root / spec["path"]).resolve()
             if not path.is_dir():
                 raise ValueError(f"папка медиа не найдена: {path}")
@@ -236,6 +251,52 @@ def cmd_album(args) -> int:
     for item in skipped:
         print(f"пропущено {item['path']}: {item['reason']}", file=sys.stderr)
     print(f"фотодневник: {len(board['scenes'])} карточек, тема {board['theme']}, черновик {args.out}")
+    return 0
+
+
+def _folder_specs(prof, folders) -> list:
+    specs = ([{"path": str(path.resolve())} for path in folders] if folders
+             else [item for item in prof.sources if item.get("type") == "folder"])
+    if not specs:
+        raise ValueError("укажи --folder или источник folder в профиле")
+    return specs
+
+
+def cmd_reel(args) -> int:
+    """Папка съёмки -> вертикальный ролик на весь кадр: без сети, GitHub и модели."""
+    try:
+        prof = profile.load_profile(args.profile)
+        now = datetime.now(timezone.utc)
+        events = []
+        for spec in _folder_specs(prof, args.folder):
+            path = (prof.root / spec["path"]).resolve()
+            if not path.is_dir():
+                raise ValueError(f"папка медиа не найдена: {path}")
+            events.extend(folder.collect({**spec, "path": str(path), "timeless": True}, now, now))
+        picked = reel.parse_pick([item for item in args.pick.split(",") if item.strip()])
+        board, skipped = reel.make_board(prof, events, count=args.count, title=args.title, theme=args.theme,
+                                         seed=args.seed, pick=picked)
+        if args.caption_out and args.out.resolve() == args.caption_out.resolve():
+            raise ValueError("раскадровка и подпись должны быть разными файлами")
+    except album.NoMedia as exc:
+        print(f"ролик: {exc}", file=sys.stderr)
+        return NOTHING_TO_SHOW
+    except (OSError, ValueError) as exc:
+        print(f"ролик: {exc}", file=sys.stderr)
+        return 1
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(board, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if args.caption_out:
+        args.caption_out.parent.mkdir(parents=True, exist_ok=True)
+        args.caption_out.write_text(board["caption"] + "\n", encoding="utf-8")
+    for item in skipped:
+        print(f"пропущено {item['path']}: {item['reason']}", file=sys.stderr)
+    seconds = sum(scene["duration"] for scene in board["scenes"])
+    print(f"ролик: {len(board['clips'])} клипов и финал, {seconds:.1f} с, тема {board['theme']}, черновик {args.out}")
+    for scene in board["scenes"][:-1]:
+        asset = scene["asset"]
+        window = f"{asset['start']:.2f}+{asset['len']:.2f} с" if asset["kind"] == "video" else "фото"
+        print(f"  {Path(asset['path']).name}: {window} | {scene.get('title') or scene.get('caption') or 'без подписи'}")
     return 0
 
 
@@ -376,7 +437,7 @@ def main(argv=None) -> int:
         p.add_argument("out", type=Path)
         p.add_argument("--brand", type=Path, required=True)
         p.add_argument("--assets", type=Path, required=True)
-        p.add_argument("--crf", type=int, default=20)
+        p.add_argument("--crf", type=int, help=f"качество x264; без него — поле crf раскадровки или {DEFAULT_CRF}")
         p.add_argument("--preset", default="medium")
         p.add_argument("--theme", default="", help="neon | blueprint | led | paper; пусто — из раскадровки или по её id")
         if name == "render":
@@ -408,6 +469,16 @@ def main(argv=None) -> int:
     a.add_argument("--limit", type=int, default=6, help="максимум последних читаемых файлов")
     a.add_argument("--title", default="")
     a.add_argument("--theme", default="", choices=tuple(themes.THEMES))
+    r = sub.add_parser("reel", help="папка съёмки -> вертикальный ролик: клипы на весь кадр, подписи, финал с контактом")
+    r.add_argument("--profile", type=Path, required=True)
+    r.add_argument("--folder", type=Path, action="append", help="исходная папка; без неё читаются folder-источники профиля")
+    r.add_argument("--out", type=Path, required=True)
+    r.add_argument("--caption-out", type=Path, help="ещё записать подпись отдельно (HTML)")
+    r.add_argument("--count", type=int, default=4, help="сколько клипов взять, если они не названы в --pick")
+    r.add_argument("--pick", default="", help="клипы по порядку через запятую; «имя@секунды» — с какого места брать окно")
+    r.add_argument("--seed", default="", help="ключ выпуска: меняет порядок клипов, заголовок и подписи из профиля")
+    r.add_argument("--title", default="")
+    r.add_argument("--theme", default="", choices=("",) + tuple(themes.THEMES))
     s = sub.add_parser("story", help="лента -> сильнейший непоказанный сюжет -> раскадровка сюжетного поста")
     s.add_argument("--profile", type=Path, required=True)
     s.add_argument("--since", required=True)
@@ -448,7 +519,7 @@ def main(argv=None) -> int:
     commands = {
         "library-check": cmd_library_check, "library-scan": cmd_library_scan, "library-set": cmd_library_set,
         "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story,
-        "ledger": cmd_ledger, "album": cmd_album,
+        "ledger": cmd_ledger, "album": cmd_album, "reel": cmd_reel,
     }
     return commands[args.command](args)
 

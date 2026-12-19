@@ -1,0 +1,267 @@
+"""Ролик из папки съёмки: кадр на весь экран, слова профиля, финал с контактом — без сети и модели."""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+
+import pytest
+from PIL import Image
+
+from feedstudio import cli, motion, profile, reel, storyboard
+from feedstudio.events import Event
+
+ROOT = Path(__file__).resolve().parents[1]
+PROFILE = ROOT / "profiles" / "grishkoski" / "profile.json"
+FONT = ROOT / "profiles" / "robbox" / "fonts" / "PTSans-Bold.ttf"
+NOW = datetime(2026, 12, 19, 18, tzinfo=timezone.utc)
+SMALL = {"width": 216, "height": 384, "fps": 12, "margin": 16}
+
+
+def _png(path: Path, color=(30, 200, 90)) -> Path:
+    Image.new("RGB", (90, 160), color).save(path)
+    return path
+
+
+def _video_event(folder: Path, name: str, caption: str = "") -> Event:
+    path = folder / name
+    path.write_bytes(b"not decoded in this test")
+    return Event(f"folder:{name}", "video", NOW, caption or path.stem, body=caption, source=f"файл {name}", media=[str(path)])
+
+
+@pytest.fixture
+def durations(monkeypatch):
+    """Длительности «видео» по имени файла: выбор окон проверяется без ffprobe."""
+    table = {}
+    monkeypatch.setattr(reel, "video_duration", lambda path: table[Path(path).name])
+    return table
+
+
+def test_reel_takes_named_clips_in_order_with_windows_away_from_the_start(tmp_path, durations):
+    durations.update({"a.mp4": 20.0, "b.mp4": 10.0, "c.mp4": 3.0, "d.mp4": 30.0})
+    events = [_video_event(tmp_path, name) for name in ("a.mp4", "b.mp4", "c.mp4", "d.mp4")]
+    prof = profile.load_profile(PROFILE)
+    board, skipped = reel.make_board(prof, events, pick=reel.parse_pick(["d.mp4", "b.mp4@9.5", "c.mp4"]), title="Первый спуск")
+    assert board["kind"] == "reel" and board["preview_only"] is True and not skipped
+    assert board["clips"] == ["d.mp4", "b.mp4", "c.mp4"]
+    hook, second, third, outro = board["scenes"]
+    assert [scene["type"] for scene in board["scenes"]] == ["reel", "reel", "reel", "outro"]
+    assert hook["title"] == "Первый спуск" and hook["quick_open"] is True and hook["chip"] == "ДЕТСКИЕ ЗАНЯТИЯ"
+    assert "caption" not in hook and "title" not in second
+    # окно первого клипа — не с начала записи: (30 − 4,4) · 0,38
+    assert hook["asset"] == {"kind": "video", "path": str((tmp_path / "d.mp4").resolve()), "start": 9.73, "len": 4.4}
+    assert hook["duration"] == 4.4
+    # названная секунда не выводит окно за конец файла
+    assert second["asset"]["start"] == pytest.approx(10.0 - second["asset"]["len"])
+    # короткая запись идёт целиком
+    assert third["asset"]["start"] == 0.0 and third["asset"]["len"] == 3.0 and third["duration"] == 3.0
+    points = prof.editorial["reel"]["points"]
+    assert second["caption"] in points and third["caption"] in points and second["caption"] != third["caption"]
+    assert outro["title"] == "GrishkoSki" and outro["cta"] and Path(outro["logo"]).is_file()
+    assert board["caption"].startswith("<b>Первый спуск</b>")
+    assert f"• {second['caption']}" in board["caption"] and "grishkoski.ru" in board["caption"]
+    assert not any(char.isdigit() for scene in board["scenes"][:-1] for char in scene.get("caption", "") + scene.get("title", ""))
+
+
+def test_reel_order_is_stable_for_a_seed_and_skips_what_cannot_be_shown(tmp_path, durations):
+    names = [f"clip{index}.mp4" for index in range(6)]
+    durations.update({name: 12.0 for name in names})
+    durations["clip2.mp4"] = 1.5  # мелькнёт и ничего не покажет
+    events = [_video_event(tmp_path, name) for name in names]
+    broken = tmp_path / "broken.png"
+    broken.write_text("не картинка", encoding="utf-8")
+    events.append(Event("folder:broken.png", "photo", NOW, "broken", media=[str(broken)]))
+    prof = profile.load_profile(PROFILE)
+    first, skipped = reel.make_board(prof, events, count=6, seed="2026-51")
+    again, _ = reel.make_board(prof, list(reversed(events)), count=6, seed="2026-51")
+    other, _ = reel.make_board(prof, events, count=6, seed="2026-52")
+    assert first == again
+    assert first["id"] != other["id"] and first["clips"] != other["clips"]
+    assert sorted(first["clips"]) == ["clip0.mp4", "clip1.mp4", "clip3.mp4", "clip4.mp4", "clip5.mp4"]
+    short, _ = reel.make_board(prof, events, count=2, seed="2026-51")
+    assert short["clips"] == first["clips"][:2]
+    # без ключа выпуска — по имени файла, первый заголовок и подписи профиля с начала списка
+    plain, _ = reel.make_board(prof, list(reversed(events)), count=3)
+    settings = prof.editorial["reel"]
+    assert plain["clips"] == ["clip0.mp4", "clip1.mp4", "clip3.mp4"] and plain["title"] == settings["titles"][0]
+    assert [scene["caption"] for scene in plain["scenes"][1:3]] == settings["points"][:2]
+    assert {Path(item["path"]).name: item["reason"] for item in skipped} == {
+        "clip2.mp4": "видео короче 2.4 с", "broken.png": "UnidentifiedImageError",
+    }
+
+
+def test_reel_uses_the_file_caption_and_holds_the_frame_long_enough_to_read_it(tmp_path, durations):
+    durations.update({"a.mp4": 20.0, "b.mp4": 20.0})
+    long_caption = "Сначала учимся тормозить плугом, потом пробуем первые повороты"
+    events = [_video_event(tmp_path, "a.mp4", "Разминка перед спуском"), _video_event(tmp_path, "b.mp4", long_caption)]
+    board, _ = reel.make_board(profile.load_profile(PROFILE), events, pick=reel.parse_pick(["a.mp4", "b.mp4"]))
+    hook, second, _ = board["scenes"]
+    assert hook["caption"] == "Разминка перед спуском" and hook["title"]
+    assert second["caption"] == long_caption and second["duration"] > reel.CLIP_SECONDS
+    assert second["duration"] <= reel.LONGEST_SECONDS
+    events[1].body = long_caption + " на пологом учебном склоне рядом с подъёмником"
+    wordy, _ = reel.make_board(profile.load_profile(PROFILE), events, pick=reel.parse_pick(["a.mp4", "b.mp4"]))
+    assert len(wordy["scenes"][1]["caption"]) <= reel.CAPTION_LIMIT and wordy["scenes"][1]["caption"].endswith("…")
+
+
+def test_reel_refuses_words_the_profile_forbids_and_unknown_clips(tmp_path, durations):
+    durations.update({"a.mp4": 20.0})
+    prof = profile.load_profile(PROFILE)
+    with pytest.raises(ValueError, match="запрет профиля"):
+        reel.make_board(prof, [_video_event(tmp_path, "a.mp4", "Гарантия результата за три дня")])
+    with pytest.raises(ValueError, match="нужен ровно один"):
+        reel.make_board(prof, [_video_event(tmp_path, "a.mp4")], pick=reel.parse_pick(["missing.mp4"]))
+    with pytest.raises(ValueError, match="секунды"):
+        reel.parse_pick(["a.mp4@скоро"])
+    with pytest.raises(reel.NoMedia):
+        reel.make_board(prof, [])
+
+
+def test_reel_cli_reports_an_empty_folder_as_nothing_to_show(tmp_path):
+    folder = tmp_path / "media"
+    folder.mkdir()
+    out = tmp_path / "board.json"
+    assert cli.main(["reel", "--profile", str(PROFILE), "--folder", str(folder), "--out", str(out)]) == 3
+    assert not out.exists()
+    assert cli.main(["reel", "--profile", str(PROFILE), "--folder", str(tmp_path / "missing"), "--out", str(out)]) == 1
+
+
+def _small_brand(**extra) -> motion.Brand:
+    return motion.Brand(font=str(FONT), **SMALL, **extra)
+
+
+def test_reel_scene_fills_the_whole_frame_and_shows_the_title_on_the_first_frame(tmp_path):
+    photo = _png(tmp_path / "slope.png")
+    brand = _small_brand(led_strip=False)
+    scenes = storyboard.build(brand, {"scenes": [
+        {"type": "reel", "duration": 2.0, "title": "Первый спуск", "chip": "ЗАНЯТИЯ", "quick_open": True,
+         "asset": {"kind": "photo", "path": str(photo)}},
+        {"type": "reel", "duration": 2.0, "caption": "Учимся через игру", "asset": {"kind": "photo", "path": str(photo)}},
+    ]}, tmp_path)
+    media = scenes[0].items[0]
+    assert isinstance(media, motion.PhotoItem) and media.box == (216, 384) and (media.x, media.y) == (0, 0)
+    assert all(item.enter == "none" and item.exit == "none" for item in scenes[0].items)
+    video = motion.Video(brand, scenes)
+    first = video.frame_at(0.0)
+    # съёмка доходит до краёв кадра: по бокам нет полей темы
+    for point in ((1, 192), (214, 192), (108, 230)):
+        red, green, blue = first.getpixel(point)
+        assert green > 150 and red < 90, point
+    # заголовок стоит на плашке с первого кадра: строка под рубрикой темнее съёмки
+    title_plate = scenes[0].items[-1]
+    inside = first.getpixel((int(title_plate.x) + 4, int(title_plate.y) + title_plate.sprite.height // 2))
+    assert inside[1] < 90
+    assert video.poster_time() <= 0.3
+    # подпись второго клипа выезжает после склейки, а к середине сцены стоит на месте
+    caption_plate = scenes[1].items[-1]
+    assert caption_plate.enter == "slide_right" and caption_plate.start > 0
+    assert caption_plate.y + caption_plate.sprite.height <= 384 - round(storyboard.REEL_CAPTION_BOTTOM * 0.2) + 1
+    settled = video.frame_at(3.2).getpixel((int(caption_plate.x) + 4, int(caption_plate.y) + caption_plate.sprite.height // 2))
+    assert settled[1] < 90
+
+
+def test_brand_can_switch_off_the_led_strip_and_outro_shows_logo_and_contact(tmp_path):
+    logo = tmp_path / "logo.png"
+    Image.new("RGBA", (64, 64), (255, 0, 0, 255)).save(logo)
+    outro = {"type": "outro", "duration": 2.0, "title": "Школа", "subtitle": "Горные лыжи", "cta": "Запись: example.org", "logo": str(logo)}
+    board = {"scenes": [outro]}
+    with_strip = motion.Video(motion.Brand(font=str(FONT)), storyboard.build(motion.Brand(font=str(FONT)), board, tmp_path))
+    plain_brand = motion.Brand(font=str(FONT), led_strip=False)
+    scenes = storyboard.build(plain_brand, board, tmp_path)
+    plain = motion.Video(plain_brand, scenes)
+    strip_box = (84, 60, 996, 96)
+    assert with_strip.frame_at(1.5).crop(strip_box).getextrema() != plain.frame_at(1.5).crop(strip_box).getextrema()
+    assert max(high for _, high in plain.frame_at(1.5).crop(strip_box).getextrema()) < 90
+    picture, title, subtitle, button = scenes[0].items
+    assert picture.sprite.size == (250, 250) and abs(picture.x + 125 - 540) < 1
+    assert title.y < subtitle.y < button.y and abs(button.x + button.sprite.width / 2 - 540) < 1
+    frame = plain.frame_at(1.9)
+    assert frame.getpixel((540, 560 + 125))[0] > 200  # логотип
+    # подпись кнопки тёмная: на светлом акценте белая не читается
+    assert storyboard._ink_on((249, 115, 22)) == (14, 18, 30) and storyboard._ink_on((20, 33, 82)) == (255, 255, 255)
+
+
+def test_gradient_band_is_dense_at_the_frame_edge_and_clear_towards_the_middle():
+    top = motion.gradient_band(8, 40, (10, 20, 30), 200)
+    bottom = motion.gradient_band(8, 40, (10, 20, 30), 200, from_top=False)
+    assert top.getpixel((0, 0)) == (10, 20, 30, 200) and top.getpixel((0, 39))[3] == 0
+    assert bottom.getpixel((0, 39))[3] == 200 and bottom.getpixel((0, 0))[3] == 0
+    alphas = [top.getpixel((3, y))[3] for y in range(40)]
+    assert alphas == sorted(alphas, reverse=True)
+
+
+def test_render_takes_the_quality_from_the_board_unless_told_otherwise(tmp_path):
+    footage = tmp_path / "footage.json"
+    footage.write_text(json.dumps({"crf": 26, "scenes": []}), encoding="utf-8")
+    graphics = tmp_path / "graphics.json"
+    graphics.write_text(json.dumps({"scenes": []}), encoding="utf-8")
+    assert cli.board_crf(argparse.Namespace(board=footage, crf=None)) == 26
+    assert cli.board_crf(argparse.Namespace(board=footage, crf=18)) == 18
+    assert cli.board_crf(argparse.Namespace(board=graphics, crf=None)) == cli.DEFAULT_CRF
+
+
+def test_clip_cache_drops_only_frames_nobody_touched_for_days(tmp_path, monkeypatch):
+    root = tmp_path / "cache"
+    monkeypatch.setattr(motion, "clip_cache_root", lambda: root)
+    assert motion.prune_clip_cache() == 0  # кэша ещё нет — не ошибка
+    fresh, stale, abandoned = root / "aaaa", root / "bbbb", root / "tmp_cccc"
+    for folder in (fresh, stale, abandoned):
+        folder.mkdir(parents=True)
+        (folder / "f_00001.jpg").write_bytes(b"frame")
+    keep = root / "note.txt"
+    keep.write_text("не каталог клипа", encoding="utf-8")
+    week_ago = time.time() - 7 * 86400
+    for path in (stale, abandoned, keep):
+        os.utime(path, (week_ago, week_ago))
+    assert motion.prune_clip_cache(max_age_days=3) == 2
+    assert fresh.is_dir() and keep.is_file() and not stale.exists() and not abandoned.exists()
+
+
+@pytest.mark.skipif(not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")), reason="нет ffmpeg/ffprobe")
+def test_folder_reel_renders_full_frame_clips_without_source_sound(tmp_path):
+    folder = tmp_path / "media"
+    folder.mkdir()
+    for name, color in (("one.mp4", "red"), ("two.mp4", "blue")):
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"color=c={color}:s=90x160:r=12:d=6",
+            "-f", "lavfi", "-i", "sine=frequency=440:duration=6", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", str(folder / name),
+        ], check=True, timeout=25)
+    (folder / "captions.json").write_text(json.dumps({"two.mp4": "Синий склон"}, ensure_ascii=False), encoding="utf-8")
+    board = tmp_path / "out" / "board.json"
+    caption = tmp_path / "out" / "post.html"
+    assert cli.main(["reel", "--profile", str(PROFILE), "--folder", str(folder), "--out", str(board),
+                     "--caption-out", str(caption), "--pick", "one.mp4,two.mp4@1"]) == 0
+    data = json.loads(board.read_text(encoding="utf-8"))
+    hook, second, outro = data["scenes"]
+    assert hook["asset"]["start"] == pytest.approx((6 - 4.4) * 0.38, abs=0.02) and second["asset"]["start"] == 1.0
+    assert second["caption"] == "Синий склон" and "• Синий склон" in caption.read_text(encoding="utf-8")
+    brand = tmp_path / "brand.json"
+    brand.write_text(json.dumps({**SMALL, "font": str(FONT), "led_strip": False}), encoding="utf-8")
+    output = tmp_path / "out" / "reel.mp4"
+    rendered = subprocess.run([
+        sys.executable, "-m", "feedstudio.cli", "render", str(board), str(output),
+        "--brand", str(brand), "--assets", str(folder), "--workers", "1",
+    ], cwd=ROOT, check=True, timeout=90, capture_output=True)
+    assert data["crf"] == reel.FOOTAGE_CRF and f"crf {reel.FOOTAGE_CRF}".encode() in rendered.stdout
+    report = subprocess.run([
+        "ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration", "-of", "json", str(output),
+    ], check=True, text=True, capture_output=True, timeout=15)
+    media = json.loads(report.stdout)
+    assert [(item["codec_type"], item["width"], item["height"]) for item in media["streams"]] == [("video", 216, 384)]
+    assert abs(float(media["format"]["duration"]) - sum(scene["duration"] for scene in data["scenes"])) < 0.1
+    with Image.open(tmp_path / "out" / "reel.cover.jpg") as cover:
+        assert cover.size == (216, 384)
+        red, green, blue = cover.convert("RGB").getpixel((108, 250))
+        assert red > 150 and blue < 90  # обложка — первый клип на весь кадр
+    frame = tmp_path / "out" / "second.png"
+    assert cli.main(["frame", str(board), str(frame), "--brand", str(brand), "--assets", str(folder),
+                     "--at", str(hook["duration"] + 0.1)]) == 0
+    with Image.open(frame) as second_frame:
+        red, green, blue = second_frame.convert("RGB").getpixel((108, 192))
+        assert blue > 150 and red < 90  # жёсткая склейка: сразу второй клип, без перехода

@@ -17,6 +17,7 @@ import math
 import shutil
 import subprocess
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
@@ -108,6 +109,7 @@ class Brand:
     dot_off: Color = (44, 46, 56)
     track: Tuple[int, int, int, int] = (255, 255, 255, 40)
     locked: Tuple[str, ...] = ()  # цвета бренда, которые тема не перекрашивает (фирменный акцент канала)
+    led_strip: bool = True  # LED-строка над прогрессом — деталь РОББОКСа; другому бренду её можно выключить
 
     @property
     def content_width(self) -> int:
@@ -417,6 +419,22 @@ def rounded_rect(
     return static(big.resize((width, height), RS.LANCZOS))
 
 
+@lru_cache(maxsize=16)
+def gradient_band(width: int, height: int, color: Color, strength: int, from_top: bool = True, power: float = 1.6) -> Image.Image:
+    """Полоса затемнения цветом бренда: плотная у края кадра, прозрачная к середине.
+
+    Кладётся поверх съёмки на весь кадр, чтобы строка прогресса и подвал читались и на снегу.
+    Спрайт общий для всех сцен ролика (кэш по аргументам) — менять его нельзя."""
+    height = max(1, height)
+    ramp = np.linspace(1.0, 0.0, height, dtype=np.float32) ** power
+    if not from_top:
+        ramp = ramp[::-1]
+    layer = np.empty((height, max(1, width), 4), np.uint8)
+    layer[..., 0], layer[..., 1], layer[..., 2] = color
+    layer[..., 3] = (ramp * max(0, min(255, strength))).astype(np.uint8)[:, None]
+    return static(Image.fromarray(layer))
+
+
 def disc(radius: int, color: Color, glow: float = 0.0, supersample: int = 4) -> Image.Image:
     """Кружок со сглаживанием и мягким свечением вокруг (glow — доля радиуса)."""
     halo = int(radius * glow)
@@ -627,6 +645,44 @@ class DrawItem(Item):
         return self.fn(t - self.start) if self.fn else None
 
 
+def clip_cache_root() -> Path:
+    """Общий кэш кадров видеоклипов (JPEG) для процессов рендера."""
+    import tempfile
+
+    return Path(tempfile.gettempdir()) / "feedstudio_clips"
+
+
+def prune_clip_cache(max_age_days: float = 3.0) -> int:
+    """Убрать кадры клипов, к которым не обращались дольше max_age_days; вернуть число убранных каталогов.
+
+    Съёмка на весь кадр — десятки мегабайт на клип, а нужна только на время рендера и ближайших правок."""
+    import time
+
+    root = clip_cache_root()
+    if not root.is_dir():
+        return 0
+    limit = time.time() - max_age_days * 86400
+    removed = 0
+    for entry in root.iterdir():
+        try:
+            stale = entry.is_dir() and entry.stat().st_mtime < limit
+        except OSError:
+            continue
+        if stale:
+            shutil.rmtree(entry, ignore_errors=True)
+            removed += not entry.exists()
+    return removed
+
+
+def _corner_mask(box: Tuple[int, int], radius: int) -> Image.Image:
+    """Маска скруглённых углов кадра; кадр на весь экран (radius 0) обходится без сглаживания втрое большей картинки."""
+    if radius <= 0:
+        return Image.new("L", box, 255)
+    mask = Image.new("L", (box[0] * 3, box[1] * 3), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), radius=radius * 3, fill=255)
+    return mask.resize(box, RS.LANCZOS)
+
+
 def _finish_media(frame: Image.Image, mask: Image.Image, badge: Optional[Image.Image]) -> Image.Image:
     if badge is not None:
         margin = max(4, min(16, frame.width // 32))
@@ -661,15 +717,21 @@ class VideoItem(Item):
         if self._files is not None:
             return self._files
         import hashlib
+        import os
         import tempfile
 
         path = Path(self.path).resolve()
         stat = path.stat()
         key = (f"{path}|{stat.st_size}|{stat.st_mtime_ns}|{self.clip_start}|{self.clip_len}|"
                f"{self.box}|{self.fps}|{self.fit}|{self.background}|{self.soft_matte}")
-        root = Path(tempfile.gettempdir()) / "feedstudio_clips"
+        root = clip_cache_root()
         target = root / hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
-        if not target.exists():
+        if target.exists():
+            try:
+                os.utime(target)  # кэш в работе: `prune_clip_cache` убирает только давно не тронутое
+            except OSError:
+                pass
+        else:
             root.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix="tmp_", dir=root))
             width, height = self.box
@@ -701,9 +763,7 @@ class VideoItem(Item):
             finally:
                 shutil.rmtree(work, ignore_errors=True)
         self._files = sorted(str(p) for p in target.glob("f_*.jpg"))
-        mask = Image.new("L", (self.box[0] * 3, self.box[1] * 3), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), radius=self.radius * 3, fill=255)
-        self._mask = mask.resize(self.box, RS.LANCZOS)
+        self._mask = _corner_mask(self.box, self.radius)
         return self._files
 
     def sprite_at(self, t: float) -> Optional[Image.Image]:
@@ -754,9 +814,7 @@ class PhotoItem(Item):
                 base = Image.new("RGBA", source.size, self.background + (255,))
                 base.alpha_composite(source)
                 self._base = base.convert("RGB")
-            mask = Image.new("L", (width * 3, height * 3), 0)
-            ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), radius=self.radius * 3, fill=255)
-            self._mask = mask.resize(self.box, RS.LANCZOS)
+            self._mask = _corner_mask(self.box, self.radius)
         return self._base
 
     def sprite_at(self, t: float) -> Optional[Image.Image]:
@@ -925,7 +983,7 @@ class Chrome:
         brand = self.brand
         total = sum(self.durations)
         # LED-строка: волна яркости бежит слева направо
-        for index, (x, sprite) in enumerate(self.dots):
+        for index, (x, sprite) in enumerate(self.dots if brand.led_strip else ()):
             wave = 0.5 + 0.5 * math.sin(t * 5.0 - index * 0.45)
             alpha = 0.35 + 0.65 * wave if index % 2 == 0 else 0.9
             composite(frame, sprite, x - sprite.width / 2, 78 - sprite.height / 2, alpha)

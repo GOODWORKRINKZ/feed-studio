@@ -22,10 +22,13 @@ BASE: List[Tuple[str, str]] = [
 ]
 
 
+def profile_rules(extra: Sequence[Sequence[str]] = ()) -> List[Tuple[re.Pattern, str]]:
+    """Только запреты профиля — для текстов, которые пишет человек (подписи к съёмке): кухня репозитория тут ни при чём."""
+    return [(re.compile(item[0]), item[1] if len(item) > 1 else "запрет профиля") for item in extra]
+
+
 def compile_rules(extra: Sequence[Sequence[str]] = ()) -> List[Tuple[re.Pattern, str]]:
-    rules = [(re.compile(pattern), why) for pattern, why in BASE]
-    rules += [(re.compile(item[0]), item[1] if len(item) > 1 else "запрет профиля") for item in extra]
-    return rules
+    return [(re.compile(pattern), why) for pattern, why in BASE] + profile_rules(extra)
 
 
 def problems(text: str, rules) -> List[str]:

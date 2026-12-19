@@ -6,8 +6,9 @@
   story   — рубрика, заголовок сюжета, анимированная схема (widget) и 2–3 пункта;
   media   — рубрика, заголовок, GIF/картинка крупно, счётчик и подпись;
   stat    — рубрика, большое число с подписью и график (widget);
-  outro   — маскот, имя канала, подпись;
-  album_item — кадр фото или видео целиком, подпись, порядковый номер.
+  outro   — маскот или логотип, имя канала, подпись, кнопка «куда писать»;
+  album_item — кадр фото или видео целиком, подпись, порядковый номер;
+  reel    — съёмка на весь кадр, жёсткая склейка, заголовок и подписи на плашках.
 
 У каждого числа в раскадровке есть источник (`source`) — без него сцена не строится
 (правило честности канала: цифра без источника не рисуется).
@@ -18,10 +19,13 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
+
+from PIL import Image
 
 from . import evidence, widgets
 from .motion import (
+    RS,
     Brand,
     CounterItem,
     DrawItem,
@@ -32,11 +36,14 @@ from .motion import (
     VideoItem,
     chip,
     composite,
+    font,
     gif_frames,
+    gradient_band,
     led_text_sprite,
     rounded_rect,
     static,
     text_sprite,
+    wrap_lines,
 )
 
 
@@ -276,11 +283,57 @@ def build_outro(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     items: List[Item] = []
     if scene.get("mascot"):
         items.append(_mascot(brand, assets, scene["mascot"], 560, 0.05))
+    elif scene.get("logo"):
+        logo = _picture(assets, scene["logo"], height=250)
+        items.append(Item(logo, (brand.width - logo.width) / 2, 560, start=0.05, enter="pop", enter_dur=0.6, exit="none"))
     title = _text_item(brand, scene.get("title", brand.name), 120, brand.accent, 880, 0.3, align="center", enter="pop", exit="none", title=True)
     items.append(title)
+    y = _below(title, 30)
     if scene.get("subtitle"):
-        items.append(_text_item(brand, scene["subtitle"], 48, brand.text, _below(title, 30), 0.6, align="center", exit="none"))
+        subtitle = _text_item(brand, scene["subtitle"], 48, brand.text, y, 0.6, align="center", exit="none")
+        items.append(subtitle)
+        y = _below(subtitle, 64)
+    if scene.get("cta"):
+        items.append(_button(brand, scene["cta"], y, start=0.95))
     return items
+
+
+def _picture(assets: Path, spec, height: int) -> Image.Image:
+    """Статичная картинка (логотип канала) нужной высоты: сглаженная, в отличие от пиксельного маскота."""
+    path = Path(spec["path"] if isinstance(spec, dict) else spec)
+    if not path.is_absolute():
+        path = assets / path
+    with Image.open(path) as source:
+        picture = source.convert("RGBA")
+    width = max(1, round(picture.width * height / picture.height))
+    return static(picture.resize((width, height), RS.LANCZOS))
+
+
+def _luminance(color) -> float:
+    """Относительная яркость sRGB (WCAG): по ней выбирается цвет подписи на плашке."""
+    channels = [value / 255 for value in color[:3]]
+    linear = [value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4 for value in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _ink_on(fill) -> Tuple[int, int, int]:
+    """Тёмная или светлая подпись — та, у которой контраст с плашкой выше (белое на оранжевом не читается)."""
+    dark, light = (14, 18, 30), (255, 255, 255)
+    level = _luminance(fill)
+    contrast_dark = (level + 0.05) / (_luminance(dark) + 0.05)
+    contrast_light = (1.0 + 0.05) / (level + 0.05)
+    return dark if contrast_dark >= contrast_light else light
+
+
+def _button(brand: Brand, label: str, y: float, start: float) -> Item:
+    """Кнопка-призыв в финале («куда писать»): залитая акцентом плашка по центру."""
+    text = text_sprite(brand, label, 46, _ink_on(brand.accent), max_width=brand.content_width - 120, align="center", shadow=False)
+    pad = text.info["pad"]
+    width = text.width - 2 * pad + 104
+    height = text.height - 2 * pad + 46
+    plate = rounded_rect(width, height, min(height // 2, 48), tuple(brand.accent) + (255,))
+    composite(plate, text, 52 - pad, 23 - pad)
+    return Item(static(plate), (brand.width - width) / 2, y, start=start, enter="pop", enter_dur=0.5, exit="none")
 
 
 def _media_badge(brand: Brand, label: str, width: int):
@@ -419,6 +472,98 @@ def build_album_item(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     return items
 
 
+REEL_WORDS_TOP = 200  # заголовок первого клипа — под строкой прогресса
+REEL_CAPTION_BOTTOM = 250  # подпись клипа — над подвалом с @каналом
+
+
+def _line_plates(brand: Brand, text: str, size: int, color, fill, max_width: int) -> List[tuple]:
+    """Строки текста на отдельных плашках, как подписи в сторис: читаются поверх любой съёмки.
+
+    Возвращает [(спрайт, смещение по y)] — строки можно показывать по очереди."""
+    pad_x, pad_y = max(2, round(size * 0.36)), max(1, round(size * 0.15))
+    gap = max(1, round(size * 0.1))
+    radius = max(2, round(size * 0.24))
+    plates: List[tuple] = []
+    y = 0
+    for line in wrap_lines(text, font(brand.font, size), max_width - 2 * pad_x):
+        if not line.strip():
+            continue
+        sprite = text_sprite(brand, line, size, color, shadow=False)
+        pad = sprite.info["pad"]
+        plate = rounded_rect(sprite.width - 2 * pad + 2 * pad_x, sprite.height - 2 * pad + 2 * pad_y, radius, fill)
+        composite(plate, sprite, pad_x - pad, pad_y - pad)
+        plates.append((static(plate), y))
+        y += plate.height + gap
+    return plates
+
+
+def _plate_stack(brand: Brand, plates: List[tuple], x: float, y: float, color, bar: int, start: float,
+                 immediate: bool, distance: float) -> List[Item]:
+    """Стопка плашек с акцентной полосой слева; не immediate — строки выезжают по одной."""
+    height = plates[-1][1] + plates[-1][0].height
+    rail = static(rounded_rect(bar, height, max(1, bar // 2), tuple(color) + (255,)))
+    items = [Item(rail, x, y, start=start, enter="none" if immediate else "fade", enter_dur=0.3, exit="none")]
+    for index, (sprite, offset) in enumerate(plates):
+        items.append(Item(sprite, x + bar * 2.6, y + offset, start=start if immediate else start + 0.06 + index * 0.1,
+                          enter="none" if immediate else "slide_right", enter_dur=0.45, exit="none", distance=distance))
+    return items
+
+
+def build_reel(brand: Brand, scene: dict, assets: Path) -> List[Item]:
+    """Съёмка на весь кадр (сторис, шортс): жёсткая склейка, затемнение под «хром», слова на плашках.
+
+    Заголовок первого клипа по умолчанию виден с первого кадра — он же обложка. Звук клипа не берётся."""
+    scale = min(brand.width / 1080, brand.height / 1920)
+
+    def px(value: int) -> int:
+        return max(1, round(value * scale))
+
+    color = tuple(scene.get("color") or brand.accent)
+    asset = scene["asset"]
+    path = Path(asset["path"])
+    if not path.is_absolute():
+        path = assets / path
+    media_args = {
+        "start": 0.0, "enter": "none", "exit": "none", "path": str(path), "box": (brand.width, brand.height),
+        "fit": "cover", "radius": 0, "background": tuple(brand.bg),
+    }
+    if asset.get("kind") == "video":
+        media: Item = VideoItem(None, 0, 0, fps=brand.fps, clip_start=float(asset.get("start", 0.0)),
+                                clip_len=float(asset.get("len", scene["duration"])), **media_args)
+    elif asset.get("kind") == "photo":
+        media = PhotoItem(None, 0, 0, pan_duration=float(scene["duration"]), zoom=0.07, **media_args)
+    else:
+        raise StoryboardError("сцене reel нужен кадр фото или видео")
+    top = gradient_band(brand.width, px(440), tuple(brand.bg), 150)
+    bottom = gradient_band(brand.width, px(580), tuple(brand.bg), 218, from_top=False)
+    items: List[Item] = [
+        media,
+        Item(top, 0, 0, start=0.0, enter="none", exit="none"),
+        Item(bottom, 0, brand.height - bottom.height, start=0.0, enter="none", exit="none"),
+    ]
+    fill = tuple(brand.panel) + (238,)
+    bar = px(10)
+    room = brand.content_width - round(bar * 2.6)
+    if scene.get("title"):
+        immediate = bool(scene.get("quick_open", True))
+        y = px(REEL_WORDS_TOP)
+        if scene.get("chip"):
+            plate = chip(brand, scene["chip"], color, size=max(10, px(34)))
+            items.append(Item(plate, brand.margin, y, start=0.0 if immediate else 0.05,
+                              enter="none" if immediate else "slide_left", enter_dur=0.5, exit="none"))
+            y += plate.height + px(26)
+        plates = _line_plates(brand, scene["title"], max(16, px(84)), brand.text, fill, room)
+        if plates:
+            items += _plate_stack(brand, plates, brand.margin, y, color, bar, 0.0 if immediate else 0.2, immediate, px(18))
+    if scene.get("caption"):
+        plates = _line_plates(brand, scene["caption"], max(14, px(64)), brand.text, fill, room)
+        if plates:
+            height = plates[-1][1] + plates[-1][0].height
+            y = brand.height - px(REEL_CAPTION_BOTTOM) - height
+            items += _plate_stack(brand, plates, brand.margin, y, color, bar, 0.15, False, px(18))
+    return items
+
+
 BUILDERS = {
     "title": build_title,
     "list": build_list,
@@ -428,6 +573,7 @@ BUILDERS = {
     "outro": build_outro,
     "clip": build_clip,
     "album_item": build_album_item,
+    "reel": build_reel,
 }
 
 

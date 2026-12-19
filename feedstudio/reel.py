@@ -1,0 +1,187 @@
+"""Вертикальный ролик из папки съёмки: клипы на весь кадр, слова профиля, финал с контактом.
+
+Без модели, сети и ленты репозитория — для канала, который живёт на своих фото и видео
+(школа, мастерская, поездка). Режим только готовит черновик: лица, имена и право на публикацию
+проверяет человек; исходный звук не берётся, даты в кадре нет.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import re
+import subprocess
+from pathlib import Path
+from typing import List, Optional, Sequence, Tuple
+
+from PIL import Image
+
+from . import checks, themes
+from .album import NoMedia, _shorten, video_duration
+from .events import Event
+
+MAX_CLIPS = 8
+HOOK_SECONDS = 4.4  # первый клип: заголовок надо успеть прочитать
+CLIP_SECONDS = 3.6
+OUTRO_SECONDS = 3.4
+LONGEST_SECONDS = 7.0
+MIN_VIDEO_SECONDS = 2.4  # короче — кадр мелькнёт и ничего не покажет
+CAPTION_LIMIT = 66  # подпись клипа — до трёх строк: длиннее закрывает съёмку
+FOOTAGE_CRF = 26  # съёмка детальнее графики: при 20 ролик вдвое тяжелее без видимой разницы (исходник — 720p из Telegram)
+WINDOW_AT = 0.38  # окно клипа — ближе к середине записи: начало съёмки с рук обычно самое слабое
+
+
+def _digest(*parts: str) -> str:
+    return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def _reading_seconds(text: str, base: float) -> float:
+    """Сколько держать кадр, чтобы подпись успели прочитать; длинный текст — повод сократить, а не тянуть сцену."""
+    words = len(re.findall(r"[^\W_]+", text or ""))
+    return max(base, min(LONGEST_SECONDS, 1.0 + words / 2.6))  # поверх движущейся съёмки читают медленнее, чем карточку
+
+
+def parse_pick(values: Sequence[str]) -> List[Tuple[str, Optional[float]]]:
+    """«a.mp4@2.5» -> («a.mp4», 2.5): файл и секунда, с которой брать окно (без неё окно выбирает код)."""
+    picked = []
+    for value in values:
+        name, _, moment = value.strip().partition("@")
+        if not name:
+            raise ValueError(f"в списке клипов пустое имя: {value!r}")
+        try:
+            start = float(moment) if moment else None
+        except ValueError as exc:
+            raise ValueError(f"начало клипа {value!r}: после @ нужны секунды") from exc
+        if start is not None and start < 0:
+            raise ValueError(f"начало клипа {value!r} раньше нуля")
+        picked.append((name, start))
+    return picked
+
+
+def _matches(event: Event, name: str) -> bool:
+    wanted = name.replace("\\", "/")
+    return event.id == f"folder:{wanted}" or Path(event.media[0]).name == wanted
+
+
+def _rotation(seed: str, what: str, size: int) -> int:
+    """С какого места списка профиля начать: без ключа выпуска — с первого, с ключом — стабильно вразнобой."""
+    return int(_digest(what, seed), 16) % size if seed and size else 0
+
+
+def _ordered(events: Sequence[Event], seed: str, pick: Sequence[Tuple[str, Optional[float]]]) -> List[Tuple[Event, Optional[float]]]:
+    """Порядок клипов: названный человеком, по имени файла или перестановка по ключу выпуска.
+
+    Та же папка и тот же ключ дают тот же ролик."""
+    media = [event for event in events if event.kind in ("photo", "video") and event.media]
+    if not pick:
+        return [(event, None) for event in sorted(media, key=lambda event: (_digest(seed, event.id) if seed else "", event.id))]
+    ordered = []
+    for name, start in pick:
+        found = [event for event in media if _matches(event, name)]
+        if len(found) != 1:
+            raise ValueError(f"клип {name!r}: в папке найдено {len(found)} файлов, нужен ровно один")
+        ordered.append((found[0], start))
+    return ordered
+
+
+def _asset(event: Event, seconds: float, start: Optional[float]) -> dict:
+    path = Path(event.media[0]).resolve(strict=True)
+    if event.kind == "photo":
+        with Image.open(path) as photo:
+            photo.verify()
+        return {"kind": "photo", "path": str(path), "len": round(seconds, 2)}
+    duration = video_duration(path)
+    if duration < MIN_VIDEO_SECONDS:
+        raise ValueError(f"видео короче {MIN_VIDEO_SECONDS:g} с")
+    length = int(min(seconds, duration) * 100) / 100
+    latest = max(0.0, duration - length)
+    begin = latest * WINDOW_AT if start is None else min(start, latest)
+    return {"kind": "video", "path": str(path), "start": round(begin, 2), "len": length}
+
+
+def _post_caption(title: str, lines: Sequence[str], footer: str, tags: Sequence[str]) -> str:
+    parts = [f"<b>{html.escape(title)}</b>"]
+    seen = set()
+    bullets = []
+    for line in lines:
+        if line and line not in seen:
+            seen.add(line)
+            bullets.append("• " + html.escape(line))
+    if bullets:
+        parts.append("\n".join(bullets))
+    if footer:
+        parts.append(html.escape(footer))
+    if tags:
+        parts.append(" ".join(html.escape(tag) for tag in tags))
+    return "\n\n".join(parts)
+
+
+def make_board(profile, events: Sequence[Event], count: int = 4, title: str = "", theme: str = "", seed: str = "",
+               pick: Sequence[Tuple[str, Optional[float]]] = ()) -> tuple:
+    """Раскадровка ролика и список пропущенных файлов. Слова — подпись файла или `editorial.reel` профиля."""
+    if not 1 <= count <= MAX_CLIPS:
+        raise ValueError(f"клипов в ролике — от 1 до {MAX_CLIPS}")
+    if len(pick) > MAX_CLIPS:
+        raise ValueError(f"названо клипов больше {MAX_CLIPS}")
+    settings = profile.editorial.get("reel", {})
+    titles = [item for item in settings.get("titles", []) if item] or [profile.title]
+    headline = _shorten(title or titles[_rotation(seed, "title", len(titles))], 56)
+    points = [item for item in settings.get("points", []) if item]
+    shift = _rotation(seed, "points", len(points))
+    chosen, skipped, seen = [], [], set()
+    for event, start in _ordered(events, seed, pick):
+        try:
+            path = Path(event.media[0]).resolve(strict=True)
+            if path in seen:
+                continue
+            seen.add(path)
+            own = _shorten(event.body, CAPTION_LIMIT) if event.body else ""
+            if not chosen:
+                words, base = own, _reading_seconds(headline + " " + own, HOOK_SECONDS)
+            else:
+                words = own or (points[(shift + len(chosen) - 1) % len(points)] if points else "")
+                base = _reading_seconds(words, CLIP_SECONDS)
+            chosen.append((event, _asset(event, base, start), words))
+        except (Image.DecompressionBombError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            if pick:
+                raise ValueError(f"клип {Path(event.media[0]).name}: {exc}") from exc
+            skipped.append({"path": event.media[0], "reason": str(exc) if isinstance(exc, ValueError) else type(exc).__name__})
+        if not pick and len(chosen) == count:
+            break
+    if not chosen:
+        raise NoMedia("в папке нет фото или видео, из которых можно собрать ролик")
+    rules = checks.profile_rules(profile.editorial.get("forbidden_patterns", []))
+    outro = dict(settings.get("outro") or {})
+    for shown in [headline, *(words for _, _, words in chosen), outro.get("title", ""), outro.get("subtitle", ""),
+                  outro.get("cta", ""), settings.get("caption_footer", "")]:
+        found = checks.problems(shown, rules)
+        if found:
+            raise ValueError(f"текст ролика нарушает запрет профиля — {found[0]}")
+    names = [Path(asset["path"]).name for _, asset, _ in chosen]
+    board_id = f"{profile.id}-reel-{_digest(seed, headline, *names)[:10]}"
+    selected_theme = theme or settings.get("theme") or profile.editorial.get("theme") or themes.pick(
+        board_id, profile.editorial.get("themes"))
+    if selected_theme not in themes.THEMES:
+        raise ValueError(f"неизвестная тема ролика: {selected_theme}")
+    scenes = []
+    for index, (event, asset, words) in enumerate(chosen):
+        scene = {"type": "reel", "duration": asset.pop("len"), "asset": asset, "sources": [event.source]}
+        if asset["kind"] == "video":
+            asset["len"] = scene["duration"]
+        if index == 0:
+            scene.update({"title": headline, "quick_open": True})
+            if settings.get("label"):
+                scene["chip"] = _shorten(settings["label"], 28)
+        if words:
+            scene["caption"] = words
+        scenes.append(scene)
+    if outro.get("logo"):
+        outro["logo"] = str((profile.root / outro["logo"]).resolve())
+    scenes.append({"type": "outro", "duration": float(outro.pop("duration", OUTRO_SECONDS)), **outro})
+    board = {
+        "id": board_id, "kind": "reel", "channel": profile.id, "theme": selected_theme, "preview_only": True,
+        "crf": FOOTAGE_CRF, "title": headline, "clips": names, "scenes": scenes,
+        "caption": _post_caption(headline, [words for _, _, words in chosen], settings.get("caption_footer", ""),
+                                 settings.get("tags", [])),
+    }
+    return board, skipped

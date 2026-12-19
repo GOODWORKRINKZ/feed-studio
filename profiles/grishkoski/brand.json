@@ -1,0 +1,79 @@
+{
+ "font": "fonts/Manrope-Bold.ttf",
+ "name": "GrishkoSki",
+ "handle": "@GrishkoSkiT",
+ "bg": [
+  14,
+  23,
+  58
+ ],
+ "bg2": [
+  26,
+  53,
+  139
+ ],
+ "panel": [
+  20,
+  33,
+  82
+ ],
+ "text": [
+  248,
+  250,
+  252
+ ],
+ "dim": [
+  176,
+  190,
+  210
+ ],
+ "accent": [
+  249,
+  115,
+  22
+ ],
+ "accent2": [
+  89,
+  159,
+  255
+ ],
+ "hot": [
+  251,
+  146,
+  60
+ ],
+ "rainbow": [
+  [
+   249,
+   115,
+   22
+  ],
+  [
+   255,
+   255,
+   255
+  ],
+  [
+   89,
+   159,
+   255
+  ],
+  [
+   28,
+   90,
+   245
+  ]
+ ],
+ "locked": [
+  "bg",
+  "bg2",
+  "panel",
+  "text",
+  "dim",
+  "accent",
+  "accent2",
+  "hot",
+  "rainbow"
+ ],
+ "led_strip": false
+}
