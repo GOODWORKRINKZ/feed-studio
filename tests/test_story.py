@@ -120,12 +120,34 @@ def test_ledger_moves_story_to_next_topic(tmp_path):
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     first = digest.story_board(prof, editorial.storylines(EVENTS, prof.editorial, UNTIL), SINCE, UNTIL)
     path = tmp_path / "ledger.json"
-    ledger.add(path, first, "story", now=UNTIL - timedelta(days=2))
+    ledger.add(path, first, "story", now=UNTIL - timedelta(days=2), status="published")
     covered = ledger.covered(ledger.load(path), UNTIL)
     assert covered == {first["topics"][0]: 1.0}
     second = digest.story_board(prof, editorial.storylines(EVENTS, prof.editorial, UNTIL, covered=covered), SINCE, UNTIL)
     assert second["topics"] != first["topics"], "два сюжетных поста подряд про одно и то же"
     assert ledger.covered(ledger.load(path), UNTIL + timedelta(days=7)) == {}
+
+
+def test_ledger_penalizes_delivered_briefly_and_only_blocks_published_clips(tmp_path):
+    path = tmp_path / "history.json"
+    board = {"id": "my-story-1", "channel": "example", "topics": ["travel"], "clips": ["unseen"]}
+    delivered = ledger.add(path, board, "story", now=UNTIL - timedelta(hours=2))
+    legacy = {key: value for key, value in delivered.items() if key != "status"}
+    assert ledger.covered([legacy], UNTIL) == {}
+    assert ledger.used_clips([legacy], UNTIL) == set()
+    assert ledger.covered(ledger.load(path), UNTIL) == {"travel": ledger.DRAFT_WEIGHT}
+    assert ledger.covered(ledger.load(path), UNTIL + timedelta(hours=12)) == {}
+    assert ledger.used_clips(ledger.load(path), UNTIL) == set()
+    ledger.add(path, board, "story", now=UNTIL, status="rejected")
+    assert ledger.covered(ledger.load(path), UNTIL) == {}
+    later = UNTIL + timedelta(days=1)
+    posted = {**board, "clips": ["shown"]}
+    ledger.add(path, posted, "story", now=later, status="published")
+    assert ledger.covered(ledger.load(path), UNTIL) == {}
+    assert ledger.covered(ledger.load(path), later + timedelta(days=6)) == {"travel": 1.0}
+    assert ledger.used_clips(ledger.load(path), later + timedelta(days=21)) == {"shown"}
+    assert not ledger.used_clips(ledger.load(path), later + timedelta(days=22))
+    assert ledger.load(path, channel="another") == []
 
 
 def test_writer_leaves_linked_visual_only_scene_untouched(tmp_path):

@@ -170,7 +170,7 @@ def cmd_digest(args) -> int:
     events = _events(prof, args, since, until)
     runs = [event for event in events if event.kind == "run"]
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until)
-    entries = ledger.load(args.ledger) if args.ledger else []
+    entries = ledger.load(args.ledger, channel=prof.id) if args.ledger else []
     lib_path = prof.root / "media" / "library.json"
     clips = library.load_all(lib_path if lib_path.exists() else None, Path(args.media)) if args.media else []
     board = digest.weekly_board(prof, lines, runs, since, until, top=args.top, theme=args.theme, clips=clips,
@@ -237,7 +237,7 @@ def cmd_story(args) -> int:
     since = parse_time(args.since)
     until = parse_time(args.until)
     events = _events(prof, args, since, until)
-    entries = ledger.load(args.ledger) if args.ledger else []
+    entries = ledger.load(args.ledger, channel=prof.id) if args.ledger else []
     covered = ledger.covered(entries, until)
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until, covered=covered)
     lib_path = prof.root / "media" / "library.json"
@@ -250,7 +250,7 @@ def cmd_story(args) -> int:
         print(f"сюжета нет: {exc}")
         return NOTHING_TO_SHOW
     board = _write_edition(args, prof, board)
-    print(f"событий: {len(events)}, показано за неделю: {covered or 'ничего'}")
+    print(f"событий: {len(events)}, поправка на свежие показы: {covered or 'нет'}")
     for line in lines[:5]:
         mark = "*" if board["topics"] == [line.topic.id] else " "
         print(f" {mark} {line.score:5.2f} {line.topic.id:8s} | {(line.highlights or [''])[0][:90]}")
@@ -261,7 +261,7 @@ def cmd_story(args) -> int:
 
 def cmd_ledger(args) -> int:
     board = json.loads(Path(args.board).read_text(encoding="utf-8"))
-    entry = ledger.add(args.ledger, board, args.kind or board.get("kind", "story"))
+    entry = ledger.add(args.ledger, board, args.kind or board.get("kind", "story"), status=args.status)
     print("в журнале:", json.dumps(entry, ensure_ascii=False))
     return 0
 
@@ -413,6 +413,7 @@ def main(argv=None) -> int:
     g.add_argument("board", type=Path)
     g.add_argument("--ledger", type=Path, required=True)
     g.add_argument("--kind", choices=["story", "digest"], default="")
+    g.add_argument("--status", choices=ledger.STATUSES, default="delivered", help="published — только после подтверждения канала")
     lc = sub.add_parser("library-check", help="контрольный лист медиатеки: начало и конец каждого клипа")
     lc.add_argument("--profile", type=Path, required=True)
     lc.add_argument("--media", type=Path, required=True)

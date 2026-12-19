@@ -1,8 +1,4 @@
-"""Журнал показанного: какие сюжеты и клипы уже уходили Шифу — чтобы студия не повторялась.
-
-Запись добавляет скрипт доставки после того, как черновик ушёл (а не сборка: несобранное не считается).
-Штраф темы: сюжетный пост за последние 6 суток — полный, дайджест за 3 суток — половина.
-"""
+"""Журнал показа: публикация, доставка на ревью и отказ имеют разные последствия."""
 
 from __future__ import annotations
 
@@ -13,37 +9,77 @@ from typing import Dict, List, Set
 
 from .events import parse_time
 
+STATUSES = ("delivered", "published", "rejected")
+DRAFT_COOLDOWN = timedelta(hours=12)
+DRAFT_WEIGHT = 0.15
 
-def load(path: Path) -> List[dict]:
+
+def load(path: Path, channel: str = "") -> List[dict]:
     path = Path(path)
     if not path.exists():
         return []
-    return json.loads(path.read_text(encoding="utf-8")).get("entries", [])
+    entries = json.loads(path.read_text(encoding="utf-8")).get("entries", [])
+    return [entry for entry in entries if not channel or not entry.get("channel") or entry["channel"] == channel]
+
+
+def _past(entries: List[dict], now: datetime):
+    for entry in entries:
+        # Старые записи без статуса делались на доставке в личку: это не квитанции канала.
+        if entry.get("status") not in STATUSES or not entry.get("at"):
+            continue
+        try:
+            at = parse_time(entry["at"])
+        except (ValueError, TypeError, AttributeError):
+            continue
+        if at <= now:
+            yield at, entry
+
+
+def _add_topics(penalty: dict, entry: dict, weight: float) -> None:
+    for topic in entry.get("topics", []):
+        penalty[topic] = max(penalty.get(topic, 0.0), weight)
 
 
 def covered(entries: List[dict], now: datetime) -> Dict[str, float]:
+    """Дни повтора идут от фактической публикации; личный показ даёт лишь короткую паузу."""
     penalty: Dict[str, float] = {}
-    for entry in entries:
-        age = now - parse_time(entry["at"])
+    latest = {}
+    for at, entry in _past(entries, now):
+        key = (entry.get("channel"), entry.get("kind"), entry.get("board"))
+        if key[2] and (key not in latest or at >= latest[key][0]):
+            latest[key] = (at, entry)
+        if entry["status"] != "published":
+            continue
+        age = now - at
         if entry.get("kind") == "story" and age <= timedelta(days=6):
             weight = 1.0
         elif entry.get("kind") == "digest" and age <= timedelta(days=3):
             weight = 0.5
         else:
             continue
-        for topic in entry.get("topics", []):
-            penalty[topic] = max(penalty.get(topic, 0.0), weight)
+        _add_topics(penalty, entry, weight)
+    for at, entry in latest.values():
+        if entry["status"] == "delivered" and now - at < DRAFT_COOLDOWN:
+            _add_topics(penalty, entry, DRAFT_WEIGHT)
     return penalty
 
 
 def used_clips(entries: List[dict], now: datetime, days: int = 21) -> Set[str]:
-    return {clip for entry in entries if now - parse_time(entry["at"]) <= timedelta(days=days) for clip in entry.get("clips", [])}
+    return {
+        clip for at, entry in _past(entries, now) if entry["status"] == "published" and now - at <= timedelta(days=days)
+        for clip in entry.get("clips", [])
+    }
 
 
-def add(path: Path, board: dict, kind: str, now: datetime = None) -> dict:
+def add(path: Path, board: dict, kind: str, now: datetime = None, status: str = "delivered") -> dict:
+    if status not in STATUSES:
+        raise ValueError(f"состояние журнала должно быть из {STATUSES}, а не {status!r}")
     now = now or datetime.now(timezone.utc)
-    entry = {"at": now.isoformat(), "kind": kind, "board": board.get("id", ""), "topics": board.get("topics", []),
-             "clips": board.get("clips", []), "headline": (board.get("caption") or "").splitlines()[0][:160]}
+    headline = (board.get("caption") or "").partition("\n")[0][:160]
+    entry = {"at": now.isoformat(), "status": status, "kind": kind, "board": board.get("id", ""),
+             "channel": board.get("channel", ""), "topics": board.get("topics", []),
+             "clips": board.get("clips", []), "headline": headline}
+    path = Path(path)
     entries = load(path) + [entry]
     Path(path).write_text(json.dumps({"entries": entries[-200:]}, ensure_ascii=False, indent=1), encoding="utf-8")
     return entry
