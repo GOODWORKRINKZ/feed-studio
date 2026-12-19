@@ -56,15 +56,15 @@ def media_duration(path: Path) -> float:
     return float(out.strip())
 
 
-def music_args(music: Path, video_duration: float, xfade: float = 1.5) -> list:
-    """Музыка под ролик: короче ролика — склеивается сама с собой кроссфейдом, без слышимого шва."""
-    length = media_duration(music)
+def music_args(music: Path, video_duration: float, xfade: float = 1.5, offset: float = 0.0) -> list:
+    """Музыка под ролик: с отрезка `offset`; короче ролика — склеивается сама с собой кроссфейдом, без шва."""
+    length = media_duration(music) - offset
     copies = 1
     while copies * length - (copies - 1) * xfade < video_duration + 0.5:
         copies += 1
     args = []
     for _ in range(copies):
-        args += ["-i", str(music)]
+        args += (["-ss", f"{offset:.2f}"] if offset > 0 else []) + ["-i", str(music)]
     fade_out = max(0.0, video_duration - 1.6)
     chain = []
     last = "1:a"
@@ -118,7 +118,14 @@ def cmd_render(args) -> int:
     ffmpeg = shutil.which("ffmpeg")
     cmd = [ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
     if args.music:
-        cmd += music_args(Path(args.music), video.duration)
+        from . import music as music_lib
+
+        board_key = storyboard.load(args.board).get("id", str(args.board))
+        track = music_lib.pick(music_lib.library(Path(args.music)), board_key)
+        if track is not None:
+            offset = music_lib.best_offset(track, video.duration) if media_duration(track) > video.duration + 10 else 0.0
+            print(f"музыка: {track.name} с {offset:.1f} с")
+            cmd += music_args(track, video.duration, offset=offset)
     cmd += ["-c:v", "copy", "-movflags", "+faststart", str(args.out)]
     code = subprocess.call(cmd, stdin=subprocess.DEVNULL)  # ffmpeg иначе читает stdin и съедает скрипт из `bash -s`
     shutil.rmtree(tmp, ignore_errors=True)
@@ -168,7 +175,7 @@ def main(argv=None) -> int:
         p.add_argument("--preset", default="medium")
         p.add_argument("--theme", default="", help="neon | blueprint | led | paper; пусто — из раскадровки или по её id")
         if name == "render":
-            p.add_argument("--music", type=Path)
+            p.add_argument("--music", type=Path, help="трек или папка треков (чередуются по id раскадровки)")
             p.add_argument("--workers", type=int, default=4)
         if name == "chunk":
             p.add_argument("--first", type=int, required=True)
