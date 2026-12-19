@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, Iterable, List, Optional, Sequence
@@ -50,6 +51,7 @@ def clean_subject(subject: str) -> str:
         previous = text
         text = _VERSION_HEAD.sub("", text).strip()
         text = _IDENT_HEAD.sub("", text).strip()
+    text = re.sub(r"\s*\((?:пока|шаг|идея|слово|см\.|по слову)[^()]*\)", "", text, flags=re.IGNORECASE)
     text = _PIN_TAIL.sub("", text)
     text = _PIN_ANY.sub(", ", text)
     text = _CODE.sub("", text)
@@ -120,6 +122,7 @@ class Storyline:
     fixes: int = 0
     highlights: List[str] = field(default_factory=list)
     sources: List[str] = field(default_factory=list)
+    thread: Optional[str] = None
 
     def per_day(self, days: Sequence[str]) -> List[int]:
         counts = {day: 0 for day in days}
@@ -189,7 +192,15 @@ def storylines(
         mass = math.log1p(2 * line.features + 0.5 * line.fixes)
         line.score = topic.weight * (mass + 0.6 * math.log1p(freshness)) * (1 - 0.7 * (covered or {}).get(topic.id, 0.0))
         candidates = [e for e in items if e.kind in highlight_kinds]
-        features_first = sorted(candidates, key=lambda e: (e.type not in FEATURE_TYPES, -e.at.timestamp()))
+        threads = Counter(ref for e in candidates for ref in e.refs)
+        main_thread = threads.most_common(1)[0][0] if threads and threads.most_common(1)[0][1] >= 3 else None
+        line.thread = main_thread
+
+        def is_new(e: Event) -> bool:
+            return e.type in FEATURE_TYPES or (e.type in kitchen_types and bool(_VERSION_HEAD.match(_REFS.sub("", e.subject or "").strip())))
+
+        # свежие новинки первыми; «главная ветка» (line.thread) пока только для отчёта — ссылки есть не у всех PR
+        features_first = sorted(candidates, key=lambda e: (not is_new(e), -e.at.timestamp()))
         for event in features_first:
             phrase = clean_subject(event.subject or event.title)
             if not is_readable(phrase, allowed_latin) or checks.problems(phrase, rules):

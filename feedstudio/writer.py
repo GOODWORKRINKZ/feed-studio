@@ -75,6 +75,7 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
         f"Числа — только из этого списка: {allowed_numbers}. Если в находке сказано «стенд», «симулятор», «гости в симе» —",
         "честно скажи, что это пока на стенде или в симуляторе.",
         "",
+        *([f"Словарик проекта (так понимай слова в фактах, читателю их не пересказывай буквально): {json.dumps(editorial['glossary'], ensure_ascii=False)}", ""] if editorial.get("glossary") else []),
         f"Сюжетов ровно {n}. Факты по ним, в этом порядке:",
         json.dumps(numbered, ensure_ascii=False, indent=1),
         "",
