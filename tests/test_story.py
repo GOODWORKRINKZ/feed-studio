@@ -109,3 +109,18 @@ def test_story_cli_skips_the_slot_when_the_week_has_no_story(tmp_path):
                      "--until", UNTIL.isoformat(), "--events", str(events), "--out", str(out)])
     assert code == cli.NOTHING_TO_SHOW == 3
     assert not out.exists()
+
+
+def test_weekly_digest_puts_real_clips_into_story_scenes_without_repeats(tmp_path):
+    """Дайджест: у сюжета есть свежий клип в медиатеке — сцена на настоящем видео с плашкой «где снято»."""
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    clips = make_library(tmp_path, [clip("n1", ["nav"]), clip("b1", ["bridge"]), clip("b2", ["bridge"])])
+    lines = editorial.storylines(EVENTS, prof.editorial, UNTIL)
+    board = digest.weekly_board(prof, lines, [], SINCE, UNTIL, clips=clips, media_root=tmp_path, used_clips=["b1"])
+    clip_scenes = [scene for scene in board["scenes"] if scene["type"] == "clip"]
+    assert {scene["chip"] for scene in clip_scenes} >= {"НАВИГАЦИЯ"}
+    assert sorted(board["clips"]) == sorted(Path(scene["video"]["path"]).stem for scene in clip_scenes)
+    assert "b1" not in board["clips"], "клип из журнала не повторяется"
+    assert all(len(scene["points"]) <= 2 and scene.get("where_mark") for scene in clip_scenes)
+    plain = digest.weekly_board(prof, lines, [], SINCE, UNTIL)
+    assert plain["clips"] == [] and not [scene for scene in plain["scenes"] if scene["type"] == "clip"]

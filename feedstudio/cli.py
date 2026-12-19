@@ -156,7 +156,11 @@ def cmd_digest(args) -> int:
     events = _events(prof, args, since, until)
     runs = [event for event in events if event.kind == "run"]
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until)
-    board = digest.weekly_board(prof, lines, runs, since, until, top=args.top, theme=args.theme)
+    entries = ledger.load(args.ledger) if args.ledger else []
+    lib_path = prof.root / "media" / "library.json"
+    clips = library.load_all(lib_path if lib_path.exists() else None, Path(args.media)) if args.media else []
+    board = digest.weekly_board(prof, lines, runs, since, until, top=args.top, theme=args.theme, clips=clips,
+                                media_root=Path(args.media) if args.media else None, used_clips=ledger.used_clips(entries, until))
     if args.write:
         board, report = writer.rewrite(prof, board)
         print("писатель:", json.dumps(report, ensure_ascii=False))
@@ -324,6 +328,8 @@ def main(argv=None) -> int:
     d.add_argument("--top", type=int, default=3)
     d.add_argument("--theme", default="")
     d.add_argument("--write", action="store_true", help="тексты переписывает модель из профиля (writer), код проверяет")
+    d.add_argument("--media", type=Path, help="корень медиатеки: сцены сюжетов на настоящих клипах, где они есть")
+    d.add_argument("--ledger", type=Path, help="журнал показанного: клипы, которые уже уходили, не повторяются")
     s = sub.add_parser("story", help="лента -> сильнейший непоказанный сюжет -> раскадровка сюжетного поста")
     s.add_argument("--profile", type=Path, required=True)
     s.add_argument("--since", required=True)

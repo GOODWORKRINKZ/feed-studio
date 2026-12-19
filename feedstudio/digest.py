@@ -90,8 +90,17 @@ def weekly_board(
     until: datetime,
     top: int = 3,
     theme: str = "",
+    clips: Sequence = (),
+    media_root: Optional[Path] = None,
+    used_clips: Sequence[str] = (),
 ) -> Dict:
+    """Дайджест недели: титр, список, по сцене на сюжет, цифры прогонов, финал. Есть клип по теме сюжета
+    в медиатеке (privacy ok, не показан недавно) — сцена сюжета на настоящем видео, иначе схема, фото или график."""
+    from . import library
+
     digest = profile.editorial.get("digest", {})
+    story_cfg = profile.editorial.get("story", {})
+    used: List[str] = []
     rules = checks.compile_rules(profile.editorial.get("forbidden_patterns", []))
     year, week, _ = until.isocalendar()
     board_id = f"{profile.id}-week-{year}-{week:02d}"
@@ -125,7 +134,16 @@ def weekly_board(
         if line.topic.color:
             scene["color"] = list(line.topic.color)
         photos = [m for m in line.media if Path(m).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
-        if photos:
+        topic_clips = (library.usable(clips, line.topic.id, since, until, list(used_clips) + used, root=media_root)
+                       if clips and media_root else [])
+        if topic_clips:
+            first = topic_clips[0]
+            scene.update({"type": "clip", "duration": round(max(5.5, min(7.0, first.len)), 2), "video": first.video_spec(media_root),
+                          "points": scene["points"][:2], "clip_titles": [first.title], "where": story_cfg.get("where", "")})
+            if story_cfg.get("where_mark"):
+                scene["where_mark"] = story_cfg["where_mark"]
+            used.append(first.id)
+        elif photos:
             scene["photo"] = {"path": photos[0]}
         elif line.topic.widget:
             scene["widget"] = {"name": line.topic.widget}
@@ -161,7 +179,7 @@ def weekly_board(
                    "subtitle": digest.get("outro_subtitle", ""),
                    **({"mascot": _mascot_spec(digest["mascot_outro"])} if digest.get("mascot_outro") else {})})
     return {"id": board_id, "kind": "digest", "channel": profile.id, "theme": chosen, "topics": [line.topic.id for line in picked],
-            "period": {"from": since.isoformat(), "to": until.isoformat()}, "scenes": scenes,
+            "period": {"from": since.isoformat(), "to": until.isoformat()}, "scenes": scenes, "clips": used,
             "caption": caption(profile, picked, runs, period, rules)}
 
 
