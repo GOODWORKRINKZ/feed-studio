@@ -115,3 +115,22 @@ def test_single_clip_scene_spreads_free_space_instead_of_an_empty_bottom(assets)
     stacked = dict(scene, video=[scene["video"], scene["video"]], points=["Раз", "Два", "Три"])
     dense = storyboard.build_clip(full, stacked, assets)
     assert next(item for item in dense if isinstance(item, motion.VideoItem)).y == storyboard._below(dense[1], 40)
+
+
+def test_every_stacked_clip_has_its_own_baked_in_reference_badge(tmp_path):
+    from feedstudio import cli, motion, storyboard
+
+    root = Path(__file__).resolve().parents[1]
+    brand = cli.load_brand(root / "profiles" / "robbox" / "brand.json")
+    board = {"scenes": [{
+        "type": "clip", "duration": 6, "chip": "ТЕМА", "title": "Сравнение кадров",
+        "video": [
+            {"path": "first.mp4", "reference": {"date": "2026-12-15", "event_ids": [], "location": "hil"}},
+            {"path": "second.mp4", "reference": {"date": "2026-12-19", "event_ids": ["event-1"]}},
+        ],
+    }]}
+    scene = storyboard.build(brand, board, tmp_path)[0]
+    assets = [item for item in scene.items if isinstance(item, motion.VideoItem)]
+    assert len(assets) == 2 and all(item.badge is not None for item in assets)
+    assert all(item.badge.width < item.box[0] for item in assets)
+    assert assets[0].badge.tobytes() != assets[1].badge.tobytes()

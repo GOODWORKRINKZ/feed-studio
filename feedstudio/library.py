@@ -33,13 +33,24 @@ class Clip:
     privacy: str
     topics: List[str] = field(default_factory=list)
     title: str = ""
+    event_ids: List[str] = field(default_factory=list)  # точная привязка к событию, не тема
+    location: str = ""  # hil — только при явной отметке автора записи
 
     @property
     def day(self) -> date:
         return date.fromisoformat(self.date)
 
-    def video_spec(self, root: Path) -> dict:
-        return {"path": str((Path(root) / self.file).resolve()), "start": self.start, "len": self.len}
+    def matches(self, event_ids: Iterable[str]) -> List[str]:
+        """Связи только с фактами, которые действительно попали в сценарий."""
+        return sorted(set(self.event_ids or ()) & set(event_ids))
+
+    def video_spec(self, root: Path, event_ids: Iterable[str] = ()) -> dict:
+        linked = self.matches(event_ids)
+        return {
+            "path": str((Path(root) / self.file).resolve()), "start": self.start, "len": self.len,
+            "reference": {"kind": "linked" if linked else "illustration", "date": self.date,
+                          "event_ids": linked, "location": self.location},
+        }
 
 
 def load(path: Path) -> List[Clip]:

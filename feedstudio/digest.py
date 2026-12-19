@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 import json
 from typing import Dict, List, Optional, Sequence
 
-from . import checks, themes
+from . import checks, evidence, themes
 from .editorial import Storyline
 from .events import Event
 
@@ -82,6 +82,37 @@ def bars(per_day: Sequence[int], day_keys: Sequence[str], max_bars: int = 14) ->
     return rows
 
 
+def _finding_ids(line: Storyline, phrases: Sequence[str]) -> List[str]:
+    return [line.finding_ids[phrase] for phrase in phrases if phrase in line.finding_ids]
+
+
+def _finding_sources(line: Storyline, phrases: Sequence[str]) -> List[str]:
+    by_phrase = dict(zip(line.highlights, line.sources))
+    return [by_phrase[phrase] for phrase in phrases if by_phrase.get(phrase)]
+
+
+def _topic_clips(clips, line: Storyline, phrases, since, until, used, root):
+    from . import library
+
+    claims = _finding_ids(line, phrases)
+    if not clips or root is None:
+        return [], claims
+    eligible = library.usable(clips, line.topic.id, since, until, used, root=root)
+    # Exact editorial links come first; existing date ordering breaks ties.
+    return sorted(eligible, key=lambda clip: -len(clip.matches(claims))), claims
+
+
+def _clip_fields(selected: Sequence, root: Path, claims: Sequence[str], story_cfg: dict) -> dict:
+    videos = [clip.video_spec(root, claims) for clip in selected]
+    fields = {"type": "clip", "video": videos[0] if len(videos) == 1 else videos}
+    if all(clip.location == "hil" for clip in selected):
+        if story_cfg.get("where"):
+            fields["where"] = story_cfg["where"]
+        if story_cfg.get("where_mark"):
+            fields["where_mark"] = story_cfg["where_mark"]
+    return fields
+
+
 def weekly_board(
     profile,
     lines: Sequence[Storyline],
@@ -96,8 +127,6 @@ def weekly_board(
 ) -> Dict:
     """Дайджест недели: титр, список, по сцене на сюжет, цифры прогонов, финал. Есть клип по теме сюжета
     в медиатеке (privacy ok, не показан недавно) — сцена сюжета на настоящем видео, иначе схема, фото или график."""
-    from . import library
-
     digest = profile.editorial.get("digest", {})
     story_cfg = profile.editorial.get("story", {})
     used: List[str] = []
@@ -134,14 +163,12 @@ def weekly_board(
         if line.topic.color:
             scene["color"] = list(line.topic.color)
         photos = [m for m in line.media if Path(m).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
-        topic_clips = (library.usable(clips, line.topic.id, since, until, list(used_clips) + used, root=media_root)
-                       if clips and media_root else [])
+        topic_clips, claim_ids = _topic_clips(clips, line, phrases[:3], since, until, list(used_clips) + used, media_root)
         if topic_clips:
             first = topic_clips[0]
-            scene.update({"type": "clip", "duration": round(max(5.5, min(7.0, first.len)), 2), "video": first.video_spec(media_root),
-                          "points": scene["points"][:2], "clip_titles": [first.title], "where": story_cfg.get("where", "")})
-            if story_cfg.get("where_mark"):
-                scene["where_mark"] = story_cfg["where_mark"]
+            scene.update(_clip_fields([first], media_root, claim_ids, story_cfg))
+            scene.update({"duration": round(max(5.5, min(7.0, first.len)), 2), "points": scene["points"][:2],
+                          "sources": _finding_sources(line, phrases[:3]), "notes": _notes(line, phrases[:3])})
             used.append(first.id)
         elif photos:
             scene["photo"] = {"path": photos[0]}
@@ -180,7 +207,7 @@ def weekly_board(
                    **({"mascot": _mascot_spec(digest["mascot_outro"])} if digest.get("mascot_outro") else {})})
     return {"id": board_id, "kind": "digest", "channel": profile.id, "theme": chosen, "topics": [line.topic.id for line in picked],
             "period": {"from": since.isoformat(), "to": until.isoformat()}, "scenes": scenes, "clips": used,
-            "caption": caption(profile, picked, runs, period, rules)}
+            "caption": evidence.with_notice(caption(profile, picked, runs, period, rules), scenes)}
 
 
 def caption(profile, picked: Sequence[Storyline], runs: Sequence[Event], period: str, rules) -> str:
@@ -234,8 +261,6 @@ def story_board(
 ) -> Dict:
     """Сюжетный пост (вт/чт): один сюжет недели вглубь. Хук — клип по теме или схема, деталь — ещё клипы
     или график активности. Сюжет — сильнейший с учётом показанного (штраф задаёт вызывающий через covered)."""
-    from . import library
-
     digest = profile.editorial.get("digest", {})
     story_cfg = profile.editorial.get("story", {})
     rules = checks.compile_rules(profile.editorial.get("forbidden_patterns", []))
@@ -247,41 +272,32 @@ def story_board(
     board_id = f"{profile.id}-story-{until:%Y-%m-%d}"
     allowed = profile.editorial.get("themes") or None
     chosen = theme or profile.editorial.get("theme") or themes.pick(board_id, allowed)
-    topic_clips = library.usable(clips, line.topic.id, since, until, used_clips, root=media_root) if clips and media_root else []
+    topic_clips, claim_ids = _topic_clips(clips, line, phrases[:3], since, until, used_clips, media_root)
     color = list(line.topic.color) if line.topic.color else None
     scenes: List[Dict] = []
     hook = {"type": "story", "duration": 6.0, "chip": line.topic.chip, "title": _shorten(phrases[0], 64),
-            "points": [_shorten(p, 70) for p in phrases[1:3]], "sources": line.sources[:4]}
+            "points": [_shorten(p, 70) for p in phrases[1:3]], "sources": _finding_sources(line, phrases[:3])}
     if _notes(line, phrases[:3]):
         hook["notes"] = _notes(line, phrases[:3])
     used: List[str] = []
     if topic_clips:
         first = topic_clips[0]
-        hook.update({"type": "clip", "duration": round(max(6.0, min(8.5, first.len)), 2), "video": first.video_spec(media_root),
-                     "clip_titles": [first.title], "where": story_cfg.get("where", "")})
-        if story_cfg.get("where_mark"):
-            hook["where_mark"] = story_cfg["where_mark"]
+        hook.update(_clip_fields([first], media_root, claim_ids, story_cfg))
+        hook["duration"] = round(max(6.0, min(8.5, first.len)), 2)
         used.append(first.id)
     else:
         hook.update(_visual_for(line, since, until, digest))
     if color:
         hook["color"] = color
     scenes.append(hook)
-    rest = topic_clips[1:3]
+    shown_event_ids = topic_clips[0].matches(claim_ids) if topic_clips else []
+    rest = [clip for clip in topic_clips[1:] if clip.matches(shown_event_ids)][:2]
     if rest:
-        detail = {"type": "clip", "duration": round(max(6.0, min(8.5, max(c.len for c in rest))), 2),
-                  "chip": story_cfg.get("clips_chip", "КАК ЭТО ВЫГЛЯДИТ"), "title": _shorten(rest[0].title, 64),
-                  "video": [c.video_spec(media_root) for c in rest] if len(rest) == 2 else rest[0].video_spec(media_root),
-                  "points": [] if len(rest) == 2 else [_shorten(p, 70) for p in phrases[3:5]],
-                  "clip_titles": [c.title for c in rest], "where": story_cfg.get("where", "")}
-        if story_cfg.get("where_mark"):
-            detail["where_mark"] = story_cfg["where_mark"]
+        detail = {"duration": round(max(6.0, min(8.5, max(c.len for c in rest))), 2),
+                  "chip": "КАДРЫ ЭПИЗОДА", "title": "Ещё кадры этого события", "points": [], "visual_only": True}
+        detail.update(_clip_fields(rest, media_root, shown_event_ids, story_cfg))
         if color:
             detail["color"] = color
-        if len(rest) == 1 and len(detail["points"]) < 2:
-            detail["points"] = []
-        if detail["points"] and _notes(line, phrases[3:5]):
-            detail["notes"] = _notes(line, phrases[3:5])
         scenes.append(detail)
         used += [c.id for c in rest]
     else:
@@ -300,10 +316,10 @@ def story_board(
     tags = list(dict.fromkeys(story_cfg.get("tags", digest.get("tags", [])) + list(getattr(line.topic, "tags", []))))[:4]
     body = [f"<b>{html.escape(_shorten(phrases[0], 110))}</b>", ""]
     body += [html.escape(_shorten(p, 140)).rstrip(".") + "." for p in phrases[1:3]]
-    if used and story_cfg.get("where"):
-        body += ["", f"<blockquote expandable>{html.escape(story_cfg['where'])}</blockquote>"]
+    if hook.get("where"):
+        body += ["", f"<blockquote expandable>{html.escape(hook['where'])}</blockquote>"]
     if tags:
         body += ["", " ".join(tags)]
     return {"id": board_id, "kind": "story", "channel": profile.id, "theme": chosen,
             "period": {"from": since.isoformat(), "to": until.isoformat()}, "topics": [line.topic.id], "clips": used,
-            "scenes": scenes, "caption": "\n".join(body)}
+            "scenes": scenes, "caption": evidence.with_notice("\n".join(body), scenes)}

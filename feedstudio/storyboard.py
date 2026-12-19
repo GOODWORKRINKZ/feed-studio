@@ -19,7 +19,7 @@ import json
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 
-from . import widgets
+from . import evidence, widgets
 from .motion import (
     Brand,
     CounterItem,
@@ -30,6 +30,7 @@ from .motion import (
     PhotoItem,
     VideoItem,
     chip,
+    composite,
     gif_frames,
     led_text_sprite,
     rounded_rect,
@@ -138,7 +139,8 @@ def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         if not path.is_absolute():
             path = assets / path
         items.append(PhotoItem(None, brand.margin, panel_y, start=0.35, enter="zoom", enter_dur=0.6, path=str(path),
-                               box=(brand.content_width, panel_h), pan_duration=float(scene["duration"]), background=brand.panel))
+                               box=(brand.content_width, panel_h), pan_duration=float(scene["duration"]), background=brand.panel,
+                               badge=_media_badge(brand, evidence.ILLUSTRATION.upper(), brand.content_width)))
     else:
         raise StoryboardError("сцене story нужен widget, mascot или photo")
     y = panel_y + panel_h + 60
@@ -197,6 +199,16 @@ def build_outro(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     return items
 
 
+def _media_badge(brand: Brand, label: str, width: int):
+    """Метка принадлежит кадру, а не тексту сцены; не исчезает при длинном заголовке."""
+    size = max(6, min(29, width // 26))
+    padding = max(4, size // 2)
+    text = text_sprite(brand, label, size, (246, 249, 255), max_width=width - padding * 4 - 16, shadow=False)
+    plate = rounded_rect(text.width + padding * 2, text.height + padding, padding, (9, 15, 23, 244))
+    composite(plate, text, padding, padding // 2)
+    return static(plate)
+
+
 def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     """Рубрика, заголовок, настоящее видео в рамке и подписи. Звук клипа не берётся (приватность)."""
     color = tuple(scene.get("color") or brand.accent)
@@ -215,7 +227,7 @@ def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         clip = VideoItem(None, brand.margin, y, start=start, enter="zoom" if index == 0 else "slide_left", enter_dur=0.6,
                          path=str(path), clip_start=float(video.get("start", 0)),
                          clip_len=float(video.get("len", scene["duration"])), box=(width, height), fps=brand.fps,
-                         speed=float(video.get("speed", 1.0)))
+                         speed=float(video.get("speed", 1.0)), badge=_media_badge(brand, evidence.clip_mark(video), width))
         items.append(clip)
         frame = static(rounded_rect(width + 8, height + 8, 32, (0, 0, 0, 0), color + (200,), 4))
         items.append(Item(frame, brand.margin - 4, y - 4, start=start, enter=clip.enter, enter_dur=0.6))

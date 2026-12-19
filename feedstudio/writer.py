@@ -16,7 +16,7 @@ import re
 import urllib.request
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from . import checks
+from . import checks, evidence
 
 # Жёсткие пределы проверки; модели называем на 15 % меньше — запас, чтобы хороший ответ
 # не отбивался за пару лишних знаков (первый живой прогон: 43 знака при пределе 38).
@@ -48,7 +48,7 @@ STORY_TYPES = ("story", "clip")
 
 
 def _stories(board: dict) -> List[dict]:
-    return [scene for scene in board["scenes"] if scene["type"] in STORY_TYPES]
+    return [scene for scene in board["scenes"] if scene["type"] in STORY_TYPES and not scene.get("visual_only")]
 
 
 def _points_range(scene: dict) -> Tuple[int, int]:
@@ -60,9 +60,9 @@ def _facts(board: dict) -> List[dict]:
     facts = []
     for scene in _stories(board):
         fact = {"рубрика": scene["chip"], "находки": [scene["title"]] + scene.get("points", []), "источники": scene.get("sources", [])}
-        if scene.get("clip_titles"):
-            fact["кадры"] = scene["clip_titles"]
-        if scene.get("where"):
+        if evidence.is_illustration(scene):
+            fact["медиа"] = "иллюстрация, не источник фактов и не демонстрация изменения"
+        elif scene.get("where"):
             fact["где снято"] = scene["where"]
         if scene.get("notes"):
             fact["пояснения"] = scene["notes"]
@@ -130,7 +130,8 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
         "",
         f"Верни строго JSON по этому скелету: в `stories` и `caption.lines`{' и `list`' if has_list else ''} — ровно по {n}",
         "элемента(ов), i-й элемент — про i-ю сцену; в `points` — 2 или 3 пункта, а где в скелете пунктов нет — пустой список.",
-        "Кадры клипов сняты там, где сказано в «где снято»: не выдавай стенд и симулятор за живого робота. Без пояснений вокруг JSON.",
+        "Иллюстрация не доказывает изменение. Описывай факты ленты, не утверждай, что на иллюстрации видно результат проверки.",
+        "Где указано «где снято», не выдавай стенд и симулятор за живого робота. Без пояснений вокруг JSON.",
         json.dumps(skeleton, ensure_ascii=False, indent=1),
     ]
     if problems:
@@ -152,7 +153,7 @@ def _allowed_numbers(board: dict) -> set:
         for number in scene.get("numbers", []):
             allowed.add(str(int(number["value"])))
         texts = [scene.get("title", ""), scene.get("kicker", ""), scene.get("where", "")]
-        texts += list(scene.get("points", [])) + list(scene.get("clip_titles", []))
+        texts += list(scene.get("points", []))
         for text in texts:
             allowed.update(_NUMBER.findall(str(text)))
     return allowed
@@ -238,7 +239,7 @@ def apply(board: dict, result: dict, profile) -> dict:
     tags = last if re.fullmatch(r"(?:#[^\s#]+\s*)+", last.strip()) else " ".join(digest.get("tags", []))
     if tags.strip():
         lines += ["", tags.strip()]
-    out["caption"] = "\n".join(lines)
+    out["caption"] = evidence.with_notice("\n".join(lines), out["scenes"])
     out["writer"] = "model"
     return out
 

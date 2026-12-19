@@ -627,6 +627,14 @@ class DrawItem(Item):
         return self.fn(t - self.start) if self.fn else None
 
 
+def _finish_media(frame: Image.Image, mask: Image.Image, badge: Optional[Image.Image]) -> Image.Image:
+    if badge is not None:
+        margin = max(4, min(16, frame.width // 32))
+        frame.alpha_composite(badge, (margin, margin))
+    frame.putalpha(mask)
+    return frame
+
+
 @dataclass
 class VideoItem(Item):
     """Клип из видеофайла в скруглённой рамке. Кадры достаёт ffmpeg один раз в кэш (JPEG); звук не берётся.
@@ -644,6 +652,7 @@ class VideoItem(Item):
     radius: int = 28
     fit: str = "cover"
     soft_matte: bool = False
+    badge: Optional[Image.Image] = None
     background: Color = (24, 26, 33)
     _files: Optional[List[str]] = None
     _mask: Optional[Image.Image] = None
@@ -706,8 +715,7 @@ class VideoItem(Item):
             frame = source.convert("RGBA")
         if frame.size != self.box:  # кодек мог округлить нечётную сторону
             frame = frame.resize(self.box, RS.BILINEAR)
-        frame.putalpha(self._mask)
-        return frame
+        return _finish_media(frame, self._mask, self.badge)
 
 
 @dataclass
@@ -722,6 +730,7 @@ class PhotoItem(Item):
     background: Color = (24, 26, 33)
     fit: str = "cover"
     soft_matte: bool = False
+    badge: Optional[Image.Image] = None
     _matte: Optional[Image.Image] = None
     _base: Optional[Image.Image] = None
     _mask: Optional[Image.Image] = None
@@ -759,16 +768,14 @@ class PhotoItem(Item):
             image = base.resize((max(1, int(base.width * scale)), max(1, int(base.height * scale))), RS.BILINEAR)
             view = self._matte.copy() if self._matte else Image.new("RGBA", self.box, self.background + (255,))
             view.alpha_composite(image, ((width - image.width) // 2, (height - image.height) // 2))
-            view.putalpha(self._mask)
-            return view
+            return _finish_media(view, self._mask, self.badge)
         scale = 1 + self.zoom * p
         crop_w, crop_h = base.width / scale, base.height / scale
         crop_w, crop_h = min(crop_w, base.width), min(crop_h, base.height)
         cx, cy = base.width / 2, base.height / 2
         window = base.crop((int(cx - crop_w / 2), int(cy - crop_h / 2), int(cx + crop_w / 2), int(cy + crop_h / 2)))
         view = window.resize(self.box, RS.BILINEAR).convert("RGBA")
-        view.putalpha(self._mask)
-        return view
+        return _finish_media(view, self._mask, self.badge)
 
 
 @dataclass

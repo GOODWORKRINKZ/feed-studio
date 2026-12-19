@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from feedstudio import cli, digest, editorial, ledger, library, profile, writer
+from feedstudio import cli, digest, editorial, evidence, ledger, library, profile, writer
 from feedstudio.events import Event, parse_title
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -36,9 +36,9 @@ def make_library(tmp_path, items):
     return library.load(path)
 
 
-def clip(cid, topics, privacy="ok", day="2026-12-15", file=None):
+def clip(cid, topics, privacy="ok", day="2026-12-15", file=None, event_ids=(), location=""):
     return {"id": cid, "file": file or f"quest/{cid}.mp4", "start": 1.0, "len": 6.0, "date": day, "privacy": privacy,
-            "topics": topics, "title": f"кадр {cid}"}
+            "topics": topics, "title": f"кадр {cid}", "event_ids": list(event_ids), "location": location}
 
 
 def test_usable_respects_privacy_date_used_and_missing_files(tmp_path):
@@ -50,17 +50,38 @@ def test_usable_respects_privacy_date_used_and_missing_files(tmp_path):
     assert library.usable(clips, "nav", SINCE, UNTIL, used=["a"], root=tmp_path) == []
 
 
-def test_story_with_clips_uses_hook_clip_and_stacked_detail(tmp_path):
+def test_story_prioritizes_linked_clips_and_stacks_only_same_event(tmp_path):
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
-    clips = make_library(tmp_path, [clip("n1", ["nav"]), clip("n2", ["nav"]), clip("n3", ["nav"])])
+    clips = make_library(tmp_path, [
+        clip("new-but-context", ["nav"], day="2026-12-19"),
+        clip("n1", ["nav"], event_ids=["e1"], location="hil"),
+        clip("n2", ["nav"], event_ids=["e1"], location="hil"),
+        clip("n3", ["nav"], event_ids=["e1"], location="hil"),
+        clip("other-event", ["nav"], event_ids=["e2"]),
+    ])
     lines = editorial.storylines(EVENTS, prof.editorial, UNTIL)
     board = digest.story_board(prof, lines, SINCE, UNTIL, clips=clips, media_root=tmp_path, theme="neon")
     assert board["topics"] == ["nav"] and board["kind"] == "story"
-    types = [s["type"] for s in board["scenes"]]
-    assert types == ["clip", "clip", "outro"]
-    assert isinstance(board["scenes"][1]["video"], list) and board["scenes"][1]["points"] == []
-    assert sorted(board["clips"]) == ["n1", "n2", "n3"]
-    assert board["caption"].strip().splitlines()[-1].startswith("#роббокс")
+    assert [scene["type"] for scene in board["scenes"]] == ["clip", "clip", "outro"]
+    assert board["scenes"][0]["video"]["reference"]["event_ids"] == ["e1"]
+    assert "СИМУЛЯТОР" in evidence.clip_mark(board["scenes"][0]["video"])
+    detail = board["scenes"][1]
+    assert detail["visual_only"] and detail["points"] == []
+    assert [video["reference"]["event_ids"] for video in detail["video"]] == [["e1"], ["e1"]]
+    assert board["clips"] == ["n1", "n2", "n3"]
+    assert evidence.NOTICE not in board["caption"] and board["caption"].strip().splitlines()[-1].startswith("#роббокс")
+
+
+def test_topic_matches_are_a_single_labelled_illustration_not_a_demonstration(tmp_path):
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    clips = make_library(tmp_path, [clip("one", ["nav"]), clip("two", ["nav"], event_ids=["wrong-repo:e1"])])
+    board = digest.story_board(prof, editorial.storylines(EVENTS, prof.editorial, UNTIL), SINCE, UNTIL,
+                               clips=clips, media_root=tmp_path)
+    assert board["clips"] == ["one"] and sum(scene["type"] == "clip" for scene in board["scenes"]) == 1
+    hook = board["scenes"][0]
+    assert hook["video"]["reference"]["kind"] == "illustration" and "where" not in hook and "where_mark" not in hook
+    assert evidence.clip_mark(hook["video"]) == "ИЛЛЮСТРАЦИЯ · 15.12"
+    assert evidence.NOTICE in board["caption"]
 
 
 def test_story_without_clips_falls_back_to_widget(tmp_path):
@@ -83,20 +104,18 @@ def test_ledger_moves_story_to_next_topic(tmp_path):
     assert ledger.covered(ledger.load(path), UNTIL + timedelta(days=7)) == {}
 
 
-def test_writer_expects_no_points_for_stacked_clips(tmp_path):
+def test_writer_leaves_linked_visual_only_scene_untouched(tmp_path):
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
-    clips = make_library(tmp_path, [clip("n1", ["nav"]), clip("n2", ["nav"]), clip("n3", ["nav"])])
-    board = digest.story_board(prof, editorial.storylines(EVENTS, prof.editorial, UNTIL), SINCE, UNTIL, clips=clips, media_root=tmp_path)
-    good = {"stories": [{"title": "Робот подъезжает к человеку", "points": ["Встаёт к нему лицом", "Едет следом, пока не скажут «стой»"]},
-                        {"title": "Как это выглядит на стенде", "points": []}],
-            "caption": {"headline": "Робот учится подъезжать к людям", "lines": ["Подъезжает и встаёт лицом", "Кадры со стенда"],
-                        "details": "Кадры — со стенда, этаж в симуляторе."}}
+    clips = make_library(tmp_path, [clip(key, ["nav"], event_ids=["e1"]) for key in ("n1", "n2", "n3")])
+    board = digest.story_board(prof, editorial.storylines(EVENTS, prof.editorial, UNTIL), SINCE, UNTIL, clips=clips,
+                               media_root=tmp_path)
+    good = {"stories": [{"title": "Робот подъезжает к человеку", "points": ["Встаёт к нему лицом", "Едет следом, пока не скажут «стой»"]}],
+            "caption": {"headline": "Робот учится подъезжать к людям", "lines": ["Подъезжает и встаёт лицом"],
+                        "details": "Может двигаться следом до команды остановки."}}
     out, report = writer.rewrite(prof, board, call=lambda prompt, config: json.dumps(good, ensure_ascii=False))
     assert report["writer"] == "model", report
-    bad = json.loads(json.dumps(good))
-    bad["stories"][1]["points"] = ["лишний пункт"]
-    out2, report2 = writer.rewrite(prof, board, call=lambda prompt, config: json.dumps(bad, ensure_ascii=False))
-    assert report2["writer"] == "code" and any("пунктов не нужно" in p for p in report2["problems"])
+    assert out["scenes"][1] == board["scenes"][1]
+    assert len(writer._facts(board)) == 1
 
 
 def test_story_cli_skips_the_slot_when_the_week_has_no_story(tmp_path):
@@ -114,7 +133,7 @@ def test_story_cli_skips_the_slot_when_the_week_has_no_story(tmp_path):
 def test_weekly_digest_puts_real_clips_into_story_scenes_without_repeats(tmp_path):
     """Дайджест: у сюжета есть свежий клип в медиатеке — сцена на настоящем видео с плашкой «где снято»."""
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
-    clips = make_library(tmp_path, [clip("n1", ["nav"]), clip("b1", ["bridge"]), clip("b2", ["bridge"])])
+    clips = make_library(tmp_path, [clip("n1", ["nav"], location="hil"), clip("b1", ["bridge"]), clip("b2", ["bridge"], location="hil")])
     lines = editorial.storylines(EVENTS, prof.editorial, UNTIL)
     board = digest.weekly_board(prof, lines, [], SINCE, UNTIL, clips=clips, media_root=tmp_path, used_clips=["b1"])
     clip_scenes = [scene for scene in board["scenes"] if scene["type"] == "clip"]

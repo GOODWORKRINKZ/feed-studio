@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from feedstudio import profile, writer
+from feedstudio import evidence, profile, writer
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD = {"scenes": [
@@ -81,3 +81,26 @@ def test_capitalized_words_from_facts_stay_allowed():
     good["caption"]["details"] = "Робот поздравляет всех с Новым годом."
     out, report = writer.rewrite(prof(), board, call=lambda prompt, config: json.dumps(good, ensure_ascii=False))
     assert report["writer"] == "model"
+
+
+def test_illustration_is_kept_out_of_wording_and_numbers():
+    board = json.loads(json.dumps(BOARD))
+    scene = board["scenes"][1]
+    scene.update({"type": "clip", "video": {"path": "archive.mp4", "reference": {"date": "2026-12-15", "event_ids": []}},
+                  "clip_titles": ["Старый эпизод 987: робот едет за футбольным мячом"], "where": "Постановка в симуляторе"})
+    prompt = writer.build_prompt(prof(), board)
+    assert "не демонстрация изменения" in prompt and "987" not in prompt and "футбольным" not in prompt
+    assert "987" not in writer._allowed_numbers(board)
+    output, report = writer.rewrite(prof(), board, call=lambda *args: json.dumps(GOOD, ensure_ascii=False))
+    assert report["writer"] == "model"
+    assert evidence.NOTICE in output["caption"] and output["caption"].endswith("#роббокс #дневник")
+    assert output["scenes"][1]["video"]["reference"]["event_ids"] == []
+
+
+def test_notice_is_preserved_when_optional_caption_is_long():
+    main = "<b>Новости</b>\n\n" + "Что изменилось. " * 35
+    details = "<blockquote expandable>" + "Дополнительные подробности. " * 25 + "</blockquote>"
+    tags = "#роббокс #дневник"
+    out = evidence.with_notice(f"{main}\n\n{details}\n\n{tags}", [{"video": {"path": "archive.mp4"}}])
+    assert evidence.NOTICE in out and out.endswith(tags) and evidence._units(out) <= 1024
+    assert out.count("<blockquote expandable>") == out.count("</blockquote>") == 1

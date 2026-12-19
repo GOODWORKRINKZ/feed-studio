@@ -181,6 +181,7 @@ class Storyline:
     thread: Optional[str] = None
     media: List[str] = field(default_factory=list)
     notes: Dict[str, str] = field(default_factory=dict)  # находка -> суть из описания события (для писателя)
+    finding_ids: Dict[str, str] = field(default_factory=dict)
 
     def per_day(self, days: Sequence[str]) -> List[int]:
         counts = {day: 0 for day in days}
@@ -285,6 +286,7 @@ def storylines(
                 continue
             line.highlights.append(phrase)
             line.sources.append(event.source)
+            line.finding_ids[phrase] = event.id
             note = gist(event.body, rules, allowed_latin)
             if note:
                 line.notes[phrase] = note
