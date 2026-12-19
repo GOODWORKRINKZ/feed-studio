@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BOARD = {"scenes": [
     {"type": "list", "duration": 3, "title": "За неделю:", "points": ["Навигация — 3 новинки"], "numbers": [{"value": 3, "source": "PR #1"}]},
     {"type": "story", "duration": 5, "chip": "НАВИГАЦИЯ", "title": "Подъехать к человеку и встать лицом",
-     "points": ["Ехать следом, пока не скажут «стой»"], "sources": ["PR #1"]},
+     "points": ["Встать к нему лицом", "Ехать следом, пока не скажут «стой»"], "sources": ["PR #1"]},
 ], "caption": "x\n#роббокс #дневник"}
 GOOD = {"list": ["Подъезжает к людям"], "stories": [{"title": "Робот подъезжает к человеку",
         "points": ["Встаёт к нему лицом", "Едет следом, пока не скажут «стой»"]}],
@@ -70,7 +70,7 @@ def test_notes_reach_the_prompt_and_names_from_notes_are_refused():
     out, report = writer.rewrite(prof(), board, call=call)
     assert "«пояснения»" in prompts[0].lower() and "Захар" in prompts[0]
     assert "имя «Захар» из пояснений" in prompts[1]
-    assert report == {"writer": "model", "attempts": 2}
+    assert report["writer"] == "model" and report["attempts"] == 2 and report["fixed"]
     assert "Захар" not in json.dumps(out, ensure_ascii=False).split('"notes"')[0]
 
 
@@ -124,7 +124,7 @@ def test_scoped_copy_check_retries_a_wrong_meaning():
         return json.dumps(bad if len(prompts) == 1 else good, ensure_ascii=False)
 
     result, report = writer.rewrite(prof(), board, call=call)
-    assert report == {"writer": "model", "attempts": 2}
+    assert report["writer"] == "model" and report["attempts"] == 2 and report["fixed"]
     assert "ещё не был" in result["caption"]
     assert "проверенная формулировка" in prompts[0]
     assert "caption.lines[0]" in prompts[1] and "не посещённые места" in prompts[1]
@@ -154,3 +154,113 @@ def test_writer_does_not_replace_stops_on_the_tour_with_guests_stopping():
     assert any("речь об остановках экскурсии" in item and "они остановились" in item for item in found)
     bad["stories"][0]["points"][0] = "На остановке экскурсии поворачивается к гостям"
     assert not writer.validate(bad, board, prof())
+
+
+def test_point_that_restates_the_title_is_sent_back_once():
+    """Сухой прогон 19.12: первый пункт пересказывал заголовок — на экране одна мысль дважды."""
+    board = deepcopy(BOARD)
+    repeated = deepcopy(GOOD)
+    repeated["stories"][0] = {
+        "title": "Робот учится поворачиваться к гостям на остановках",
+        "points": ["На остановках экскурсии робот учится поворачиваться к гостям.", "Лидар подсказывает, где стоят люди"],
+    }
+    fixed = deepcopy(repeated)
+    fixed["stories"][0]["points"][0] = "На вопрос «Куда ещё?» ищет новые места"
+    prompts = []
+
+    def call(prompt, _config):
+        prompts.append(prompt)
+        return json.dumps(repeated if len(prompts) == 1 else fixed, ensure_ascii=False)
+
+    result, report = writer.rewrite(prof(), board, call=call)
+    assert report["writer"] == "model" and report["attempts"] == 2 and report["fixed"]
+    assert "повторяет заголовок сцены" in prompts[1]
+    assert result["scenes"][1]["points"][0] == "На вопрос «Куда ещё?» ищет новые места"
+    twins = deepcopy(fixed)
+    twins["stories"][0]["points"][1] = "На вопрос «Куда ещё?» робот ищет новые места"
+    assert any("повторяет соседний пункт" in item for item in writer.validate(twins, board, prof()))
+    assert "не пересказывай в пункте заголовок" in prompts[0]
+
+
+def test_model_keeps_to_the_number_of_points_the_storyboard_has_room_for():
+    one = deepcopy(BOARD)
+    one["scenes"][1]["points"] = ["Ехать следом, пока не скажут «стой»"]
+    assert writer._points_range(one["scenes"][1]) == (1, 1)
+    assert any("нужно ровно 1" in item for item in writer.validate(GOOD, one, prof()))
+    single = deepcopy(GOOD)
+    single["stories"][0]["points"] = ["Едет следом, пока не скажут «стой»"]
+    assert not writer.validate(single, one, prof())
+    three = deepcopy(GOOD)
+    three["stories"][0]["points"].append("Останавливается по слову")
+    assert any("нужно ровно 2" in item for item in writer.validate(three, BOARD, prof()))
+    wide = deepcopy(BOARD)
+    wide["scenes"][1]["points"].append("Остановиться по слову")
+    assert writer._points_range(wide["scenes"][1]) == (2, 3)
+    assert not writer.validate(three, wide, prof()) and not writer.validate(GOOD, wide, prof())
+    assert writer.build_prompt(prof(), wide).count("<пункт про деталь") == 3
+
+
+def test_single_story_caption_is_a_headline_and_one_paragraph():
+    board = {
+        "kind": "story",
+        "scenes": [
+            {"type": "clip", "duration": 6, "chip": "ДИАЛОГ", "title": "Поворачивается к гостям",
+             "points": ["Лидар подсказывает, где люди", "Ищет новые места"], "where": "Кадры — со стенда: этаж в симуляторе.",
+             "video": {"path": "clip.mp4", "reference": {"date": "2026-12-15", "event_ids": [], "location": "hil"}}},
+            {"type": "outro", "duration": 3, "title": "РОББОКС"},
+        ],
+        "caption": "<b>x</b>\n\n#роббокс #дневник #люди",
+    }
+    answer = {
+        "stories": [{"title": "Робот учится поворачиваться к гостям",
+                     "points": ["Лидар подсказывает, с какой стороны стоят люди", "На вопрос «Куда ещё?» ищет новые места"]}],
+        "caption": {"headline": "Другой заголовок, который для одного сюжета не нужен",
+                    "details": "На остановках экскурсии робот учится поворачиваться к гостям. Лидар подсказывает, где они стоят."},
+    }
+    prompt = writer.build_prompt(prof(), board)
+    assert "об одном сюжете" in prompt and "абзац поста" in prompt
+    assert '"lines"' not in prompt and '"headline"' not in prompt, "заголовок поста — тот же, что на экране"
+    result, report = writer.rewrite(prof(), board, call=lambda *_args: json.dumps(answer, ensure_ascii=False))
+    assert report == {"writer": "model", "attempts": 1}
+    blocks = result["caption"].split("\n\n")
+    assert blocks[0] == "<b>Робот учится поворачиваться к гостям</b>"
+    assert blocks[1].startswith("На остановках экскурсии") and "•" not in result["caption"]
+    assert blocks[2] == "<blockquote expandable>Кадры — со стенда: этаж в симуляторе.</blockquote>"
+    assert blocks[3] == evidence.NOTICE and blocks[4] == "#роббокс #дневник #люди"
+    extra = deepcopy(answer)
+    extra["caption"]["lines"] = ["Строка с PR #6283, которую никто не просил"]
+    assert not writer.validate(extra, board, prof()), "лишний список у поста об одном сюжете не используется"
+    kept, _report = writer.rewrite(prof(), board, call=lambda *_args: json.dumps(extra, ensure_ascii=False))
+    assert "6283" not in kept["caption"]
+
+
+def test_title_must_lead_with_the_main_finding_not_a_detail():
+    """Живой прогон 19.12: модель вынесла в заголовок второстепенную находку — главную выбирает код."""
+    board = deepcopy(BOARD)
+    board["scenes"][1]["findings"] = [
+        {"id": "e1", "confirmed": True, "title": "На остановках экскурсии робот учится поворачиваться к гостям"},
+        {"id": "e2", "confirmed": True, "title": "Лидар подсказывает, с какой стороны стоят люди"},
+        {"id": "e3", "confirmed": True, "title": "На вопрос «Куда ещё?» ищет места, где ещё не был"},
+    ]
+    swapped = deepcopy(GOOD)
+    swapped["stories"][0] = {"title": "Робот ищет непосещённые места по запросу",
+                             "points": ["Учится поворачиваться к гостям", "Лидар определяет, где стоят люди"]}
+    assert any("про главную находку" in item for item in writer.validate(swapped, board, prof()))
+    led = deepcopy(GOOD)
+    led["stories"][0] = {"title": "Робот учится поворачиваться к гостям",
+                         "points": ["Лидар подсказывает, где стоят люди", "На вопрос «Куда ещё?» ищет новые места"]}
+    assert not writer.validate(led, board, prof())
+    fact = writer._facts(board)[0]
+    assert "проверенная формулировка" in fact["главная находка"] and len(fact["детали"]) == 2
+    prompt = writer.build_prompt(prof(), board)
+    assert "заголовок про главную находку" in prompt and "Не выноси деталь в заголовок" in prompt
+
+
+def test_report_names_what_the_second_attempt_fixed():
+    bad = deepcopy(GOOD)
+    bad["stories"][0]["title"] = "Ядро 0.7.168 и PR #6283"
+    answers = [bad, GOOD]
+    _board, report = writer.rewrite(prof(), BOARD, call=lambda *_args: json.dumps(answers.pop(0), ensure_ascii=False))
+    assert report["attempts"] == 2 and any("stories[0].title" in item for item in report["fixed"])
+    _board, clean = writer.rewrite(prof(), BOARD, call=lambda *_args: json.dumps(GOOD, ensure_ascii=False))
+    assert clean == {"writer": "model", "attempts": 1}

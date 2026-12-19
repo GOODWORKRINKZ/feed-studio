@@ -58,10 +58,10 @@ def test_event_copy_is_exact_and_notes_stay_with_their_own_source():
     assert findings[1]["id"] == other.id and "свободные места" in findings[1]["title"]
     assert "description" not in findings[1]
     assert findings[2]["id"] == last.id and "перед выездом" in findings[2]["description"]
-    facts = writer._facts(board)[0]["находки"]
-    assert "проверенная формулировка" in facts[0]
-    assert tuple(facts[1]) == ("заголовок источника",)
-    assert tuple(facts[2]) == ("пояснение", "заголовок для справки")
+    fact = writer._facts(board)[0]
+    assert "проверенная формулировка" in fact["главная находка"]
+    assert tuple(fact["детали"][0]) == ("заголовок источника",)
+    assert tuple(fact["детали"][1]) == ("пояснение", "заголовок для справки")
     assert "ещё не был" in board["caption"]
 
 
