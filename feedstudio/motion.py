@@ -530,6 +530,108 @@ class DrawItem(Item):
 
 
 @dataclass
+class VideoItem(Item):
+    """Клип из видеофайла в скруглённой рамке. Кадры достаёт ffmpeg один раз в кэш (JPEG); звук не берётся.
+
+    Кэш общий для процессов рендера: каталог по отпечатку (файл, отрезок, размер, fps) создаётся
+    во временном имени и переименовывается целиком — параллельные куски не мешают друг другу.
+    """
+
+    path: str = ""
+    clip_start: float = 0.0
+    clip_len: float = 5.0
+    box: Tuple[int, int] = (912, 513)
+    fps: int = 30
+    speed: float = 1.0
+    radius: int = 28
+    _files: Optional[List[str]] = None
+    _mask: Optional[Image.Image] = None
+
+    def _load(self) -> List[str]:
+        if self._files is not None:
+            return self._files
+        import hashlib
+        import os
+        import tempfile
+
+        key = f"{os.path.abspath(self.path)}|{os.path.getsize(self.path)}|{self.clip_start}|{self.clip_len}|{self.box}|{self.fps}"
+        root = Path(tempfile.gettempdir()) / "feedstudio_clips"
+        target = root / hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
+        if not target.exists():
+            root.mkdir(parents=True, exist_ok=True)
+            work = Path(tempfile.mkdtemp(prefix="tmp_", dir=root))
+            width, height = self.box
+            vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={self.fps}"
+            subprocess.run(
+                [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-y", "-ss", str(self.clip_start), "-t", str(self.clip_len),
+                 "-i", self.path, "-an", "-vf", vf, "-q:v", "3", str(work / "f_%05d.jpg")],
+                check=True,
+            )
+            try:
+                work.rename(target)
+            except OSError:  # другой процесс успел первым — берём его кадры
+                shutil.rmtree(work, ignore_errors=True)
+        self._files = sorted(str(p) for p in target.glob("f_*.jpg"))
+        mask = Image.new("L", (self.box[0] * 3, self.box[1] * 3), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), radius=self.radius * 3, fill=255)
+        self._mask = mask.resize(self.box, RS.LANCZOS)
+        return self._files
+
+    def sprite_at(self, t: float) -> Optional[Image.Image]:
+        files = self._load()
+        if not files:
+            return None
+        index = min(len(files) - 1, max(0, int((t - self.start) * self.fps * self.speed)))
+        frame = Image.open(files[index]).convert("RGBA")
+        if frame.size != self.box:  # кодек мог округлить нечётную сторону
+            frame = frame.resize(self.box, RS.BILINEAR)
+        frame.putalpha(self._mask)
+        return frame
+
+
+@dataclass
+class PhotoItem(Item):
+    """Фото в скруглённой рамке с медленным наездом камеры (Ken Burns): статичный кадр оживает."""
+
+    path: str = ""
+    box: Tuple[int, int] = (912, 640)
+    zoom: float = 0.08
+    pan_duration: float = 5.0
+    radius: int = 28
+    background: Color = (24, 26, 33)
+    _base: Optional[Image.Image] = None
+    _mask: Optional[Image.Image] = None
+
+    def _load(self) -> Image.Image:
+        if self._base is None:
+            source = Image.open(self.path)
+            source = source.convert("RGBA")
+            width, height = self.box
+            cover = max(width * (1 + self.zoom) / source.width, height * (1 + self.zoom) / source.height)
+            source = source.resize((max(1, int(source.width * cover)), max(1, int(source.height * cover))), RS.LANCZOS)
+            base = Image.new("RGBA", source.size, self.background + (255,))
+            base.alpha_composite(source)
+            self._base = base.convert("RGB")
+            mask = Image.new("L", (width * 3, height * 3), 0)
+            ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), radius=self.radius * 3, fill=255)
+            self._mask = mask.resize(self.box, RS.LANCZOS)
+        return self._base
+
+    def sprite_at(self, t: float) -> Optional[Image.Image]:
+        base = self._load()
+        width, height = self.box
+        p = ease_in_out_cubic(phase(t, self.start, self.pan_duration))
+        scale = 1 + self.zoom * p
+        crop_w, crop_h = base.width / scale, base.height / scale
+        crop_w, crop_h = min(crop_w, base.width), min(crop_h, base.height)
+        cx, cy = base.width / 2, base.height / 2
+        window = base.crop((int(cx - crop_w / 2), int(cy - crop_h / 2), int(cx + crop_w / 2), int(cy + crop_h / 2)))
+        view = window.resize(self.box, RS.BILINEAR).convert("RGBA")
+        view.putalpha(self._mask)
+        return view
+
+
+@dataclass
 class Scene:
     duration: float
     items: List[Item]

@@ -50,7 +50,9 @@ def collect(spec: dict, since: datetime, until: datetime, root: Path = Path(".")
             continue
         moment = _exif_time(path) if suffix in PHOTO else None
         moment = moment or datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc)
-        if not (since <= moment <= until):
+        if spec.get("timeless"):  # библиотека медиа: снимки к темам, вне окна ленты
+            moment = until
+        elif not (since <= moment <= until):
             continue
         caption = captions.get(path.name, "")
         for sidecar in (path.with_suffix(".txt"), path.with_suffix(".md")):
@@ -59,6 +61,6 @@ def collect(spec: dict, since: datetime, until: datetime, root: Path = Path(".")
         events.append(Event(
             id=f"folder:{path.relative_to(folder).as_posix()}", kind="photo" if suffix in PHOTO else "video", at=moment,
             title=caption or path.stem, body=caption, source=f"файл {path.name}", media=[str(path)],
-            labels=list(spec.get("privacy", [])),
+            labels=list(spec.get("privacy", [])), scopes=list(spec.get("scopes", [])),
         ))
     return events

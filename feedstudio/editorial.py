@@ -22,11 +22,13 @@ from typing import Dict, Iterable, List, Optional, Sequence
 from . import checks
 from .events import Event
 
-HIGHLIGHT_KINDS = ("merged_pr", "commit", "photo", "video", "note")
+HIGHLIGHT_KINDS = ("merged_pr", "commit", "note")
 KIND_WEIGHT = {"closed_issue": 0.3}
 
 DEFAULT_KITCHEN_TYPES = ("build", "chore", "ci", "deps", "test", "docs", "refactor", "style", "lint", "perf", "revert")
 FEATURE_TYPES = ("feat",)
+# Коммит без типа — тоже новинка, если тема говорит о новом: «Добавлена кинематика…», «Add SBUS…»
+_NEW_WORDS = re.compile(r"^(?:добавл|реализ|сделан|нов|add|implement|introduce|new)\w*", re.IGNORECASE)
 
 _REFS = re.compile(r"\s*\([^()]*(?:#\d{2,6}|\b\d{1,2}\.\d{1,2}\b)[^()]*\)|#\d{2,6}")
 _PIN_ANY = re.compile(r"\s*[—–-]?\s*\bпин\s+(?:ядра\s+)?v?\d+\.\d+\.\d+(?:\s*(?:→|->)\s*v?\d+\.\d+\.\d+)?\s*(?:и\s+)?", re.IGNORECASE)
@@ -123,6 +125,7 @@ class Storyline:
     highlights: List[str] = field(default_factory=list)
     sources: List[str] = field(default_factory=list)
     thread: Optional[str] = None
+    media: List[str] = field(default_factory=list)
 
     def per_day(self, days: Sequence[str]) -> List[int]:
         counts = {day: 0 for day in days}
@@ -135,6 +138,17 @@ class Storyline:
 
 def topics_from_profile(editorial: dict) -> List[Topic]:
     return [Topic(**{key: value for key, value in raw.items() if key in Topic.__dataclass_fields__}) for raw in editorial.get("topics", [])]
+
+
+def auto_topics(events: Sequence[Event], kitchen_types: Sequence[str], kitchen_scopes: Sequence[str], limit: int = 6) -> List[Topic]:
+    """Темы без настройки: самые частые области коммитов (scope) ленты — для нового канала «из коробки»."""
+    counts = Counter(scope for event in events if event.type not in kitchen_types for scope in event.scopes if scope not in kitchen_scopes)
+    palette = [None, [255, 200, 0], [34, 211, 238], [255, 0, 140], [168, 85, 247], [0, 230, 200]]
+    topics = []
+    for index, (scope, _count) in enumerate(counts.most_common(limit)):
+        topics.append(Topic(id=scope, title=scope.capitalize(), chip=scope.upper(), scopes=[scope], color=palette[index % len(palette)]))
+    topics.append(Topic(id="misc", title="Разное", chip="РАЗНОЕ", words=[""], weight=0.6))
+    return topics
 
 
 def _words(text: str) -> set:
@@ -167,9 +181,9 @@ def storylines(
     max_highlights: int = 4,
 ) -> List[Storyline]:
     """Сюжеты по силе, сильнейший первым. covered: {topic_id: доля штрафа 0..1} — уже показанное."""
-    topics = topics_from_profile(editorial)
     kitchen_types = editorial.get("kitchen_commit_types", DEFAULT_KITCHEN_TYPES)
     kitchen_scopes = editorial.get("kitchen_scopes", ())
+    topics = topics_from_profile(editorial) or auto_topics(events, kitchen_types, kitchen_scopes)
     allowed_latin = editorial.get("allowed_latin", ())
     highlight_kinds = tuple(editorial.get("highlight_kinds", HIGHLIGHT_KINDS))
     rules = checks.compile_rules(editorial.get("forbidden_patterns", []))
@@ -182,8 +196,12 @@ def storylines(
             continue
         line = Storyline(topic=topic, events=items)
         freshness = 0.0
-        for event in items:
-            is_feature = event.type in FEATURE_TYPES or (event.type in kitchen_types and event.kind == "merged_pr")
+        for event in [e for e in items if e.kind not in ("photo", "video")]:
+            is_feature = (
+                event.type in FEATURE_TYPES
+                or (event.type in kitchen_types and event.kind == "merged_pr")
+                or (not event.type and bool(_NEW_WORDS.match((event.subject or event.title).strip())))
+            )
             line.features += 1 if is_feature else 0
             line.fixes += 0 if is_feature else 1
             age_days = max(0.0, (until - event.at).total_seconds() / 86400)
@@ -191,12 +209,15 @@ def storylines(
             freshness += kind_weight * (2.0 if is_feature else 0.5) * 0.5 ** (age_days / half_life_days)
         mass = math.log1p(2 * line.features + 0.5 * line.fixes)
         line.score = topic.weight * (mass + 0.6 * math.log1p(freshness)) * (1 - 0.7 * (covered or {}).get(topic.id, 0.0))
+        line.media = [e.media[0] for e in items if e.kind in ("photo", "video") and e.media]
         candidates = [e for e in items if e.kind in highlight_kinds]
         threads = Counter(ref for e in candidates for ref in e.refs)
         main_thread = threads.most_common(1)[0][0] if threads and threads.most_common(1)[0][1] >= 3 else None
         line.thread = main_thread
 
         def is_new(e: Event) -> bool:
+            if not e.type:
+                return bool(_NEW_WORDS.match((e.subject or e.title).strip()))
             return e.type in FEATURE_TYPES or (e.type in kitchen_types and bool(_VERSION_HEAD.match(_REFS.sub("", e.subject or "").strip())))
 
         # свежие новинки первыми; «главная ветка» (line.thread) пока только для отчёта — ссылки есть не у всех PR

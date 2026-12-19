@@ -26,10 +26,14 @@ from .motion import (
     GifItem,
     Item,
     Scene,
+    PhotoItem,
     TypeItem,
+    VideoItem,
     chip,
     gif_frames,
     led_text_sprite,
+    rounded_rect,
+    static,
     text_sprite,
 )
 
@@ -127,8 +131,14 @@ def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     elif scene.get("mascot"):
         mascot = _mascot(brand, assets, scene["mascot"], panel_y + panel_h / 2 - 105, 0.35)
         items.append(mascot)
+    elif scene.get("photo"):
+        path = Path(scene["photo"]["path"] if isinstance(scene["photo"], dict) else scene["photo"])
+        if not path.is_absolute():
+            path = assets / path
+        items.append(PhotoItem(None, brand.margin, panel_y, start=0.35, enter="zoom", enter_dur=0.6, path=str(path),
+                               box=(brand.content_width, panel_h), pan_duration=float(scene["duration"]), background=brand.panel))
     else:
-        raise StoryboardError("сцене story нужен widget или mascot")
+        raise StoryboardError("сцене story нужен widget, mascot или photo")
     y = panel_y + panel_h + 60
     for index, point in enumerate(scene.get("points", [])):
         dim = point.startswith("~")
@@ -182,6 +192,41 @@ def build_outro(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     return items
 
 
+def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
+    """Рубрика, заголовок, настоящее видео в рамке и подписи. Звук клипа не берётся (приватность)."""
+    color = tuple(scene.get("color") or brand.accent)
+    items: List[Item] = [Item(chip(brand, scene["chip"], color), brand.margin, 200, start=0.05, enter="slide_left", enter_dur=0.5)]
+    title = _text_item(brand, scene["title"], 80, brand.text, 290, 0.2, title=True)
+    items.append(title)
+    videos = scene["video"] if isinstance(scene["video"], list) else [scene["video"]]
+    width = brand.content_width
+    y = _below(title, 40)
+    for index, video in enumerate(videos[:2]):  # в вертикаль влезает два клипа 16:9 друг под другом
+        path = Path(video["path"])
+        if not path.is_absolute():
+            path = assets / path
+        height = int(width * video.get("aspect", 9 / 16)) // 2 * 2  # чётная сторона: так любят кодеки 4:2:0
+        start = 0.3 + index * 0.45
+        clip = VideoItem(None, brand.margin, y, start=start, enter="zoom" if index == 0 else "slide_left", enter_dur=0.6,
+                         path=str(path), clip_start=float(video.get("start", 0)),
+                         clip_len=float(video.get("len", scene["duration"])), box=(width, height), fps=brand.fps,
+                         speed=float(video.get("speed", 1.0)))
+        items.append(clip)
+        frame = static(rounded_rect(width + 8, height + 8, 32, (0, 0, 0, 0), color + (200,), 4))
+        items.append(Item(frame, brand.margin - 4, y - 4, start=start, enter=clip.enter, enter_dur=0.6))
+        y += height + 36
+    height = -20
+    yy = y + height + 56
+    for index, point in enumerate(scene.get("points", [])):
+        start = 0.9 + index * 0.35
+        bullet = text_sprite(brand, "•", 56, color, shadow=False)
+        items.append(Item(bullet, brand.margin - bullet.info["pad"], yy - 8 - bullet.info["pad"], start=start, enter="pop", enter_dur=0.4))
+        item = _text_item(brand, point, 44, brand.text, yy, start, max_width=brand.content_width - 50, x=brand.margin + 44, enter="slide_left")
+        items.append(item)
+        yy += 58 * item.sprite.info["lines"] + 26
+    return items
+
+
 BUILDERS = {
     "title": build_title,
     "list": build_list,
@@ -189,6 +234,7 @@ BUILDERS = {
     "media": build_media,
     "stat": build_stat,
     "outro": build_outro,
+    "clip": build_clip,
 }
 
 

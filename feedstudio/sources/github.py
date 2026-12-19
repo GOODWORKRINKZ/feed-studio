@@ -93,6 +93,30 @@ def workflow_runs(repo: str, workflow_name: str, since: datetime, until: datetim
     return events
 
 
+def commits(repo: str, since: datetime, until: datetime, branch: str = "") -> List[Event]:
+    """Коммиты ветки (без слияний): для лент, где работа идёт коммитами, а не PR."""
+    events = []
+    page = 1
+    while True:
+        ref = f"&sha={urllib.parse.quote(branch)}" if branch else ""
+        data = _get(f"repos/{repo}/commits?since={since:%Y-%m-%dT%H:%M:%SZ}&until={until:%Y-%m-%dT%H:%M:%SZ}&per_page=100&page={page}{ref}")
+        for item in data:
+            message = item["commit"]["message"]
+            title = message.splitlines()[0]
+            if len(item.get("parents", [])) > 1 or title.lower().startswith("merge "):
+                continue
+            parsed = parse_title(title)
+            events.append(Event(
+                id=f"gh:{repo}:commit:{item['sha'][:12]}", kind="commit", at=parse_time(item["commit"]["committer"]["date"]),
+                title=title, body=message[len(title):].strip()[:2000], url=item["html_url"], source=f"коммит {item['sha'][:7]}",
+                type=parsed["type"], scopes=parsed["scopes"], subject=parsed["subject"], refs=parsed["refs"],
+            ))
+        if len(data) < 100:
+            break
+        page += 1
+    return events
+
+
 def collect(spec: dict, since: datetime, until: datetime) -> List[Event]:
     """Все события одного источника `{"type": "github", "repo": ..., "events": [...], "workflow_runs": [...]}`."""
     repo = spec["repo"]
@@ -102,6 +126,8 @@ def collect(spec: dict, since: datetime, until: datetime) -> List[Event]:
         events += merged_prs(repo, since, until)
     if "closed_issue" in kinds:
         events += closed_issues(repo, since, until)
+    if "commits" in kinds:
+        events += commits(repo, since, until, spec.get("branch", ""))
     for name in spec.get("workflow_runs", []):
         events += workflow_runs(repo, name, since, until)
     return events

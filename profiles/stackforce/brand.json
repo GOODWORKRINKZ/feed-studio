@@ -1,0 +1,42 @@
+{
+ "font": "../robbox/fonts/PTSans-Bold.ttf",
+ "name": "STACKFORCE",
+ "handle": "github.com/GOODWORKRINKZ/stackforce",
+ "accent": [
+  255,
+  140,
+  0
+ ],
+ "accent2": [
+  0,
+  190,
+  255
+ ],
+ "hot": [
+  255,
+  70,
+  40
+ ],
+ "rainbow": [
+  [
+   255,
+   140,
+   0
+  ],
+  [
+   255,
+   200,
+   0
+  ],
+  [
+   0,
+   190,
+   255
+  ],
+  [
+   120,
+   255,
+   0
+  ]
+ ]
+}

@@ -1,0 +1,174 @@
+{
+ "id": "stackforce",
+ "title": "STACKFORCE — колёсно-шагающий робот",
+ "language": "ru",
+ "brand": "brand.json",
+ "schedule": {
+  "timezone": "UTC+01:00",
+  "slots": [
+   {
+    "day": "sun",
+    "time": "12:00",
+    "format": "weekly_digest"
+   }
+  ],
+  "min_gap_hours": 72,
+  "preview_hours_before": 3
+ },
+ "gate": {
+  "mode": "button"
+ },
+ "sources": [
+  {
+   "type": "github",
+   "repo": "GOODWORKRINKZ/stackforce",
+   "events": [
+    "commits",
+    "merged_pr"
+   ]
+  },
+  {
+   "type": "folder",
+   "path": "media",
+   "media": [
+    "png",
+    "jpg"
+   ],
+   "scopes": [
+    "hardware"
+   ],
+   "timeless": true
+  }
+ ],
+ "editorial": {
+  "audience": "читатели, которым интересно, как собирают маленького колёсно-шагающего робота",
+  "allowed_latin": [
+   "CAN",
+   "ESP32",
+   "STACKFORCE",
+   "PlatformIO",
+   "PPM",
+   "IMU",
+   "SBUS",
+   "PID",
+   "BLDC",
+   "walk",
+   "trot",
+   "bound",
+   "aux",
+   "main"
+  ],
+  "digest": {
+   "kicker": "ДНЕВНИК СБОРКИ",
+   "title": "Дневник STACKFORCE",
+   "subtitle": "колёсно-шагающий робот",
+   "list_title": "Что уже сделано:",
+   "outro_title": "STACKFORCE",
+   "outro_subtitle": "github.com/GOODWORKRINKZ/stackforce",
+   "pulse_caption": "коммитов по месяцам",
+   "tags": []
+  },
+  "themes": [
+   "paper",
+   "blueprint"
+  ],
+  "writer": {
+   "url": "https://api.minimax.io/v1/chat/completions",
+   "model": "MiniMax-M3.1-Flash",
+   "key_env": "MINIMAX_API_KEY",
+   "temperature": 0.5,
+   "max_tokens": 8000,
+   "extra": {
+    "reasoning_effort": "low"
+   }
+  },
+  "glossary": {
+   "взвод": "переход робота в рабочий режим после выключения",
+   "CAN": "шина, по которой плата говорит с моторами"
+  },
+  "topics": [
+   {
+    "id": "body",
+    "title": "Корпус",
+    "chip": "КОРПУС",
+    "scopes": [
+     "hardware",
+     "body"
+    ],
+    "words": [
+     "корпус",
+     "гнёзд",
+     "стенк",
+     "body"
+    ],
+    "weight": 1.1,
+    "color": [
+     255,
+     140,
+     0
+    ]
+   },
+   {
+    "id": "motion",
+    "title": "Прошивка и движение",
+    "chip": "ДВИЖЕНИЕ",
+    "scopes": [
+     "firmware",
+     "gait"
+    ],
+    "words": [
+     "кинематик",
+     "поход",
+     "pid",
+     "sbus",
+     "ppm",
+     "imu",
+     "can",
+     "bldc",
+     "мотор",
+     "прошивк",
+     "контроллер",
+     "servo",
+     "quadruped"
+    ],
+    "weight": 1.2,
+    "color": [
+     0,
+     190,
+     255
+    ]
+   },
+   {
+    "id": "safety",
+    "title": "Безопасность",
+    "chip": "ЗАЩИТА",
+    "scopes": [
+     "main",
+     "safety"
+    ],
+    "words": [
+     "защит",
+     "потер",
+     "связ",
+     "взвод",
+     "авари",
+     "safety"
+    ],
+    "weight": 1.0,
+    "color": [
+     255,
+     70,
+     40
+    ]
+   }
+  ],
+  "kitchen_commit_types": [
+   "chore",
+   "ci",
+   "docs",
+   "test",
+   "style",
+   "refactor"
+  ]
+ }
+}
