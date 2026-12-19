@@ -1,0 +1,70 @@
+"""Медиатека на месте: новые видео -> окна по планам -> клипы на проверку человеку -> решение."""
+
+import json
+import shutil
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from feedstudio import editorial, library, profile
+
+ROOT = Path(__file__).resolve().parent.parent
+UNTIL = datetime(2026, 12, 22, 7, 0, tzinfo=timezone.utc)
+SINCE = datetime(2026, 12, 15, 7, 0, tzinfo=timezone.utc)
+
+
+def robbox_topics():
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    return editorial.topics_from_profile(prof.editorial)
+
+
+def test_windows_stay_inside_plans_and_prefer_long_ones():
+    assert library.windows(12.0, [4.0, 8.0], length=6.0) == [(0.4, 3.2), (4.4, 3.2), (8.4, 3.2)]
+    assert library.windows(20.0, [], length=6.0) == [(7.0, 6.0)], "без склеек — середина длинного плана"
+    assert library.windows(10.0, [1.0, 2.0, 9.5], length=6.0, count=1) == [(2.75, 6.0)], "короткие планы не берутся"
+
+
+def test_scan_adds_check_clips_once_then_human_decides(tmp_path):
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    (incoming / "com.oculus.vrshell-20261217-102152-0.mp4").write_bytes(b"x")
+    (incoming / "notes.txt").write_text("не видео", encoding="utf-8")
+    added = library.scan(tmp_path, ["incoming"], topics=robbox_topics(), caption="Подъезд к человеку и маршрут по этажу",
+                         cuts=lambda path: [4.0, 8.0], probe=lambda path: (12.0, ""))
+    assert [item["id"] for item in added] == [f"com-oculus-vrshell-20261217-102152-0-{i}" for i in (1, 2, 3)]
+    assert {item["privacy"] for item in added} == {"check"} and added[0]["date"] == "2026-12-17"
+    assert "nav" in added[0]["topics"] and added[0]["title"] == "Подъезд к человеку и маршрут по этажу"
+    again = library.scan(tmp_path, ["incoming"], topics=robbox_topics(), cuts=lambda path: [], probe=lambda path: (12.0, ""))
+    assert again == [], "видео с клипами второй раз не режется"
+    clips = library.load_all(None, tmp_path)
+    assert library.usable(clips, "nav", SINCE, UNTIL, root=tmp_path) == [], "check — в пост не идёт"
+    library.update(tmp_path, added[1]["id"], privacy="ok", title="Робот едет к человеку")
+    usable = library.usable(library.load_all(None, tmp_path), "nav", SINCE, UNTIL, root=tmp_path)
+    assert [clip.id for clip in usable] == [added[1]["id"]] and usable[0].title == "Робот едет к человеку"
+    with pytest.raises(ValueError):
+        library.update(tmp_path, added[0]["id"], privacy="maybe")
+    with pytest.raises(KeyError):
+        library.update(tmp_path, "нет-такого", privacy="ok")
+
+
+def test_local_clip_overrides_profile_clip_with_the_same_id(tmp_path):
+    profile_lib = tmp_path / "profile_library.json"
+    profile_lib.write_text(json.dumps({"items": [{"id": "a", "file": "q/a.mp4", "start": 1, "len": 5, "date": "2026-12-15",
+                                                  "privacy": "check", "topics": ["nav"], "title": "до"}]}), encoding="utf-8")
+    (tmp_path / "library.json").write_text(json.dumps({"items": [{"id": "a", "file": "q/a.mp4", "start": 1, "len": 5,
+                                                                  "date": "2026-12-15", "privacy": "ok", "topics": ["nav"],
+                                                                  "title": "после"}]}), encoding="utf-8")
+    clips = library.load_all(profile_lib, tmp_path)
+    assert [(clip.id, clip.privacy, clip.title) for clip in clips] == [("a", "ok", "после")]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="нет ffmpeg")
+def test_scene_cuts_find_a_hard_cut(tmp_path):
+    video = tmp_path / "two_plans.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=160x90:d=2:r=10",
+                    "-f", "lavfi", "-i", "color=c=blue:s=160x90:d=2:r=10", "-filter_complex", "[0:v][1:v]concat=n=2:v=1",
+                    "-pix_fmt", "yuv420p", str(video)], check=True)
+    cuts = library.scene_cuts(video)
+    assert len(cuts) == 1 and abs(cuts[0] - 2.0) < 0.25

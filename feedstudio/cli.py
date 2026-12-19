@@ -188,7 +188,7 @@ def cmd_story(args) -> int:
     covered = ledger.covered(entries, until)
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until, covered=covered)
     lib_path = prof.root / "media" / "library.json"
-    clips = library.load(lib_path) if (args.media and lib_path.exists()) else []
+    clips = library.load_all(lib_path if lib_path.exists() else None, Path(args.media)) if args.media else []
     try:
         board = digest.story_board(prof, lines, since, until, clips=clips, media_root=Path(args.media) if args.media else None,
                                    used_clips=ledger.used_clips(entries, until), theme=args.theme)
@@ -217,41 +217,78 @@ def cmd_ledger(args) -> int:
 
 
 def cmd_library_check(args) -> int:
-    """Контрольный лист медиатеки для человека: первый и последний кадр каждого клипа (низ кадра — там субтитры).
-
-    Клип не должен заходить в соседнюю главу исходника: подпись в начале и в конце — одна и та же.
-    """
-    from PIL import Image, ImageDraw
-
+    """Контрольный лист медиатеки для человека. Обычный — первый и последний кадр клипа, низ кадра (там
+    субтитры): клип не должен заходить в соседнюю главу исходника. `--full` — кадр целиком (начало, середина,
+    конец): проверка приватности — лица и имена бывают в любом месте кадра."""
     prof = profile.load_profile(args.profile)
-    clips = library.load(prof.root / "media" / "library.json")
-    rows = []
-    tmp = Path(tempfile.mkdtemp(prefix="fs_libcheck_"))
-    for clip in clips:
-        if clip.privacy != "ok" and not args.all:
-            continue
-        pair = []
-        for index, moment in enumerate((clip.start + 0.2, clip.start + clip.len - 0.2)):
-            out = tmp / f"{clip.id}_{index}.jpg"
-            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{moment:.2f}",
-                            "-i", str(Path(args.media) / clip.file), "-frames:v", "1",
-                            "-vf", "crop=iw:ih*0.24:0:ih*0.72,scale=380:-2", str(out)], check=True, stdin=subprocess.DEVNULL)
-            pair.append(Image.open(out).convert("RGB"))
-        rows.append((clip, pair))
-    if not rows:
+    clips = library.load_all(prof.root / "media" / "library.json", Path(args.media))
+    wanted = {item for item in (args.ids or "").split(",") if item}
+    chosen = [clip for clip in clips if (clip.id in wanted if wanted else (clip.privacy == "ok" or args.all))]
+    if not chosen:
         print("в медиатеке нет клипов для проверки")
         return 1
-    height = rows[0][1][0].height
-    sheet = Image.new("RGB", (190 + 2 * 385, (height + 4) * len(rows)), (25, 25, 25))
+    contact_sheet(chosen, Path(args.media), Path(args.out), full=args.full)
+    print(f"контрольный лист: {args.out} — {len(chosen)} клипов")
+    return 0
+
+
+def contact_sheet(clips, media: Path, out: Path, full: bool = False) -> Path:
+    """Лист кадров клипов: строка на клип, слева id, приватность и окно."""
+    from PIL import Image, ImageDraw
+
+    tmp = Path(tempfile.mkdtemp(prefix="fs_libcheck_"))
+    rows = []
+    for clip in clips:
+        moments = (clip.start + 0.2, clip.start + clip.len / 2, clip.start + clip.len - 0.2) if full else \
+            (clip.start + 0.2, clip.start + clip.len - 0.2)
+        vf = "scale=320:-2" if full else "crop=iw:ih*0.24:0:ih*0.72,scale=380:-2"
+        frames = []
+        for index, moment in enumerate(moments):
+            frame_path = tmp / f"{clip.id}_{index}.jpg"
+            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{moment:.2f}",
+                            "-i", str(media / clip.file), "-frames:v", "1", "-vf", vf, str(frame_path)],
+                           check=True, stdin=subprocess.DEVNULL)
+            frames.append(Image.open(frame_path).convert("RGB"))
+        rows.append((clip, frames))
+    cell_w = rows[0][1][0].width
+    height = max(frame.height for _, frames in rows for frame in frames)
+    columns = max(len(frames) for _, frames in rows)
+    sheet = Image.new("RGB", (190 + columns * (cell_w + 5), (height + 4) * len(rows)), (25, 25, 25))
     draw = ImageDraw.Draw(sheet)
-    for row, (clip, pair) in enumerate(rows):
+    for row, (clip, frames) in enumerate(rows):
         y = row * (height + 4)
         draw.text((4, y + height // 2 - 12), f"{clip.id}\n{clip.privacy} {clip.start:.1f}+{clip.len:.1f}", fill=(255, 255, 0))
-        sheet.paste(pair[0], (190, y))
-        sheet.paste(pair[1], (190 + 385, y))
-    sheet.save(args.out)
+        for column, frame in enumerate(frames):
+            sheet.paste(frame, (190 + column * (cell_w + 5), y))
+    sheet.save(out)
     shutil.rmtree(tmp, ignore_errors=True)
-    print(f"контрольный лист: {args.out} — {len(rows)} клипов")
+    return out
+
+
+def cmd_library_scan(args) -> int:
+    """Новые видео в папках медиатеки -> клипы `privacy: check` (окна по смене сцен) и лист кадров для человека."""
+    prof = profile.load_profile(args.profile)
+    known = library.load(prof.root / "media" / "library.json") if (prof.root / "media" / "library.json").exists() else []
+    topics = editorial.topics_from_profile(prof.editorial)
+    added = library.scan(Path(args.media), args.folder or ["incoming"], topics=topics, caption=args.caption or "", known=known)
+    for item in added:
+        print(f"клип {item['id']}: {item['file']} {item['start']:.1f}+{item['len']:.1f} с, {item['date']}, "
+              f"темы {item['topics'] or 'нет'}, privacy {item['privacy']}")
+    if not added:
+        print("новых видео нет")
+        return 0
+    if args.sheet:
+        clips = [clip for clip in library.load_all(None, Path(args.media)) if clip.id in {item["id"] for item in added}]
+        contact_sheet(clips, Path(args.media), Path(args.sheet), full=True)
+        print(f"лист кадров: {args.sheet}")
+    return 0
+
+
+def cmd_library_set(args) -> int:
+    """Решение человека по клипу, найденному на месте: приватность, заголовок, темы."""
+    topics = [item for item in args.topics.split(",") if item] if args.topics is not None else None
+    item = library.update(Path(args.media), args.id, privacy=args.privacy, title=args.title, topics=topics)
+    print("клип:", json.dumps(item, ensure_ascii=False))
     return 0
 
 
@@ -304,10 +341,25 @@ def main(argv=None) -> int:
     lc.add_argument("--media", type=Path, required=True)
     lc.add_argument("--out", type=Path, required=True)
     lc.add_argument("--all", action="store_true", help="и клипы, ждущие проверки (privacy: check)")
+    lc.add_argument("--ids", default="", help="только эти клипы (через запятую)")
+    lc.add_argument("--full", action="store_true", help="кадр целиком: начало, середина, конец (проверка приватности)")
+    ls = sub.add_parser("library-scan", help="новые видео в папках медиатеки -> клипы privacy: check")
+    ls.add_argument("--profile", type=Path, required=True)
+    ls.add_argument("--media", type=Path, required=True)
+    ls.add_argument("--folder", action="append", help="папка внутри медиатеки (можно несколько; по умолчанию incoming)")
+    ls.add_argument("--caption", default="", help="подпись: заголовок клипа и темы по словам профиля")
+    ls.add_argument("--sheet", type=Path, help="лист кадров новых клипов (кадр целиком) — человеку на проверку")
+    lu = sub.add_parser("library-set", help="решение человека по клипу медиатеки: приватность, заголовок, темы")
+    lu.add_argument("--media", type=Path, required=True)
+    lu.add_argument("--id", required=True)
+    lu.add_argument("--privacy", choices=list(library.PRIVACY))
+    lu.add_argument("--title")
+    lu.add_argument("--topics", help="темы через запятую (пусто — снять)")
     args = parser.parse_args(argv)
     commands = {
-        "library-check": cmd_library_check, "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame,
-        "digest": cmd_digest, "story": cmd_story, "ledger": cmd_ledger,
+        "library-check": cmd_library_check, "library-scan": cmd_library_scan, "library-set": cmd_library_set,
+        "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story,
+        "ledger": cmd_ledger,
     }
     return commands[args.command](args)
 
