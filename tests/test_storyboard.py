@@ -94,3 +94,24 @@ def test_clip_scene_shows_where_mark_only_when_there_is_room(assets):
     crowded = dict(stacked, points=["Очень длинный пункт про то, что робот делает на стенде с гостями"] * 3)
     assert _marks(full, storyboard.build_clip(full, crowded, assets)) == []
     assert _marks(full, storyboard.build_clip(full, dict(scene, where_mark=""), assets)) == []
+
+
+def test_single_clip_scene_spreads_free_space_instead_of_an_empty_bottom(assets):
+    """feed-studio#3: один клип и два коротких пункта — свободное место делится, низ кадра не пустует."""
+    full = motion.Brand(font=FONT)
+    scene = {"type": "clip", "duration": 6.0, "chip": "ДИАЛОГ", "title": "Робот ведёт экскурсию",
+             "video": {"path": "clip.mp4", "start": 0, "len": 6},
+             "points": ["Робот разворачивается к людям рядом и отвечает им",
+                        "На запрос «Куда ещё» находит свободные места для остановки"],
+             "where_mark": "СТЕНД: ЭТАЖ И ЛЮДИ — СИМУЛЯТОР · ЗВУК УБРАН"}
+    items = storyboard.build_clip(full, scene, assets)
+    title, clip = items[1], next(item for item in items if isinstance(item, motion.VideoItem))
+    assert clip.y >= storyboard._below(title, 40) + 60, "клип опустился — над ним воздух"
+    mark = _marks(full, items)[0]
+    points = [item for item in items[4:] if item is not mark]
+    lowest = max(item.y + item.sprite.height for item in points)
+    assert mark.y - lowest < 200, "между пунктами и плашкой нет пустой трети кадра"
+    assert lowest <= mark.y, "пункты не налезают на плашку"
+    stacked = dict(scene, video=[scene["video"], scene["video"]], points=["Раз", "Два", "Три"])
+    dense = storyboard.build_clip(full, stacked, assets)
+    assert next(item for item in dense if isinstance(item, motion.VideoItem)).y == storyboard._below(dense[1], 40)

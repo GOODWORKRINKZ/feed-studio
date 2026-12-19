@@ -219,8 +219,8 @@ def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         frame = static(rounded_rect(width + 8, height + 8, 32, (0, 0, 0, 0), color + (200,), 4))
         items.append(Item(frame, brand.margin - 4, y - 4, start=start, enter=clip.enter, enter_dur=0.6))
         y += height + 36
-    height = -20
-    yy = y + height + 56
+    clips_count = len(items) - 2
+    yy = y + 36
     for index, point in enumerate(scene.get("points", [])):
         start = 0.9 + index * 0.35
         bullet = text_sprite(brand, "•", 56, color, shadow=False)
@@ -228,10 +228,29 @@ def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         item = _text_item(brand, point, 44, brand.text, yy, start, max_width=brand.content_width - 50, x=brand.margin + 44, enter="slide_left")
         items.append(item)
         yy += 58 * item.sprite.info["lines"] + 26
-    mark = _where_mark(brand, scene, bottom=max(y - 36, yy - 26))
+    bottom = max(y - 36, yy - 26)
+    reserve = WHERE_MARK_TOP + 40 if scene.get("where_mark") else 170
+    bottom += _spread(items[2 : 2 + clips_count], items[2 + clips_count :], free=brand.height - reserve - bottom)
+    mark = _where_mark(brand, scene, bottom=bottom)
     if mark:
         items.append(mark)
     return items
+
+
+SPREAD_MIN = 120  # свободного места меньше — кадр и так плотный, раскладку не трогаем
+
+
+def _spread(clips: List[Item], points: List[Item], free: float) -> float:
+    """Свободный низ кадра — поровну над клипами и между клипами и пунктами (не больше 110 px каждому):
+    один клип и два пункта иначе оставляли пустую нижнюю треть (feed-studio#3). Возвращает сдвиг низа."""
+    if free < SPREAD_MIN:
+        return 0.0
+    step = min(free / 3, 110.0)
+    for item in clips:
+        item.y += step
+    for item in points:
+        item.y += 2 * step
+    return 2 * step if points else step
 
 
 WHERE_MARK_TOP = 214  # от низа кадра: над подвалом с @каналом
