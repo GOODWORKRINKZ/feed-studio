@@ -2,6 +2,8 @@
 
     python -m feedstudio.cli render board.json out.mp4 --brand brand.json --assets DIR [--music track.mp3] [--workers 4]
     python -m feedstudio.cli frame  board.json out.png --brand brand.json --assets DIR --at 12.5
+    python -m feedstudio.cli story  --profile P --since S --until U --out board.json [--media DIR] [--ledger L] [--write]
+                                    (код 3 — сюжета нет, слот пропускается)
 
 `render` режет кадры на куски по числу процессов, каждый кусок кодирует свой ffmpeg,
 потом куски склеиваются без перекодирования (concat) и кладётся музыка.
@@ -23,6 +25,7 @@ from . import digest, editorial, ledger, library, motion, profile, sources, stor
 from .events import Event, parse_time
 
 ROOT = Path(__file__).resolve().parent.parent
+NOTHING_TO_SHOW = 3  # код выхода story: в ленте нет сюжета с находками — слот пропускается без черновика
 
 
 def load_brand(path: Path) -> motion.Brand:
@@ -177,8 +180,13 @@ def cmd_story(args) -> int:
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until, covered=covered)
     lib_path = prof.root / "media" / "library.json"
     clips = library.load(lib_path) if (args.media and lib_path.exists()) else []
-    board = digest.story_board(prof, lines, since, until, clips=clips, media_root=Path(args.media) if args.media else None,
-                               used_clips=ledger.used_clips(entries, until), theme=args.theme)
+    try:
+        board = digest.story_board(prof, lines, since, until, clips=clips, media_root=Path(args.media) if args.media else None,
+                                   used_clips=ledger.used_clips(entries, until), theme=args.theme)
+    except ValueError as exc:
+        # пустая неделя — не авария: вызывающий скрипт по коду 3 пропускает слот без черновика
+        print(f"сюжета нет: {exc}")
+        return NOTHING_TO_SHOW
     if args.write:
         board, report = writer.rewrite(prof, board)
         print("писатель:", json.dumps(report, ensure_ascii=False))

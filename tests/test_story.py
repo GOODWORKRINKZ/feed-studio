@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from feedstudio import digest, editorial, ledger, library, profile, writer
+from feedstudio import cli, digest, editorial, ledger, library, profile, writer
 from feedstudio.events import Event, parse_title
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -97,3 +97,15 @@ def test_writer_expects_no_points_for_stacked_clips(tmp_path):
     bad["stories"][1]["points"] = ["лишний пункт"]
     out2, report2 = writer.rewrite(prof, board, call=lambda prompt, config: json.dumps(bad, ensure_ascii=False))
     assert report2["writer"] == "code" and any("пунктов не нужно" in p for p in report2["problems"])
+
+
+def test_story_cli_skips_the_slot_when_the_week_has_no_story(tmp_path):
+    """Только кухня за неделю — код 3 и ни одной раскадровки: скрипт студии пропустит слот, а не упадёт."""
+    events = tmp_path / "events.jsonl"
+    kitchen = [ev("chore(dialog): пин ядра 0.7.153 -> 0.7.154", 2, 7), ev("ci: sound SHA tags → dev-948af67", 3, 8)]
+    events.write_text("".join(json.dumps(e.to_json(), ensure_ascii=False) + "\n" for e in kitchen), encoding="utf-8")
+    out = tmp_path / "board.json"
+    code = cli.main(["story", "--profile", str(ROOT / "profiles" / "robbox" / "profile.json"), "--since", SINCE.isoformat(),
+                     "--until", UNTIL.isoformat(), "--events", str(events), "--out", str(out)])
+    assert code == cli.NOTHING_TO_SHOW == 3
+    assert not out.exists()
