@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import html
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import json
 from typing import Dict, List, Optional, Sequence
 
@@ -45,6 +45,12 @@ def _plural(n: int, one: str, few: str, many: str) -> str:
 
 def _mascot_spec(value) -> Dict:
     return {"gif": value} if isinstance(value, str) else dict(value)
+
+
+def _notes(line: Storyline, phrases: Sequence[str]) -> List[str]:
+    """Суть из описаний событий для находок сцены — писателю для понимания (в кадр и пост не идёт)."""
+    notes = getattr(line, "notes", {}) or {}
+    return list(dict.fromkeys(notes[p] for p in phrases if notes.get(p)))
 
 
 def days(since: datetime, until: datetime) -> List[str]:
@@ -114,6 +120,8 @@ def weekly_board(
             "type": "story", "duration": 5.0, "chip": line.topic.chip, "title": _shorten(phrases[0], 64),
             "points": [_shorten(p, 70) for p in phrases[1:4]], "sources": line.sources[:4],
         }
+        if _notes(line, phrases[:4]):
+            scene["notes"] = _notes(line, phrases[:4])
         if line.topic.color:
             scene["color"] = list(line.topic.color)
         photos = [m for m in line.media if Path(m).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
@@ -226,6 +234,8 @@ def story_board(
     scenes: List[Dict] = []
     hook = {"type": "story", "duration": 6.0, "chip": line.topic.chip, "title": _shorten(phrases[0], 64),
             "points": [_shorten(p, 70) for p in phrases[1:3]], "sources": line.sources[:4]}
+    if _notes(line, phrases[:3]):
+        hook["notes"] = _notes(line, phrases[:3])
     used: List[str] = []
     if topic_clips:
         first = topic_clips[0]
@@ -248,6 +258,8 @@ def story_board(
             detail["color"] = color
         if len(rest) == 1 and len(detail["points"]) < 2:
             detail["points"] = []
+        if detail["points"] and _notes(line, phrases[3:5]):
+            detail["notes"] = _notes(line, phrases[3:5])
         scenes.append(detail)
         used += [c.id for c in rest]
     else:

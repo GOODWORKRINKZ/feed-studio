@@ -7,7 +7,8 @@
    у которой совпала область, иначе — по словам. Без темы — в «прочее».
 3. **Сила сюжета** — новинки (feat) весят больше правок, свежие события — больше старых
    (затухание с полупериодом `half_life_days`), вес темы из профиля, минус уже показанное.
-4. **Находки** сюжета — очищенные от жаргона формулировки самых свежих новинок, без повторов.
+4. **Находки** сюжета — очищенные от жаргона формулировки самых свежих новинок, без повторов;
+   к каждой — суть из описания события (`gist`), чтобы писатель понял смысл заголовка-загадки.
 """
 
 from __future__ import annotations
@@ -68,6 +69,59 @@ def clean_subject(subject: str) -> str:
     return text
 
 
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+_MD_FENCE = re.compile(r"```.*?(?:```|$)", re.S)
+_MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_MD_MARK = re.compile(r"\*\*|__|~~")
+_URL = re.compile(r"https?://\S+")
+_VERSION_ANY = re.compile(r"\bv?\d+\.\d+\.\d+\b|→|->")
+_PAREN = re.compile(r"\s*\(([^()]*)\)")
+# скобка-кухня: код, латиница, ссылки, время «04:09Z» — пример в кавычках по-русски остаётся
+_PAREN_KITCHEN = re.compile(r"`|#\d|[A-Za-z]{2,}|\d{1,2}:\d{2}")
+
+
+def gist(body: str, rules=(), allowed_latin: Sequence[str] = (), limit: int = 300) -> str:
+    """Суть события из описания — писателю, чтобы понял смысл находки (не текст для поста).
+
+    Заголовок бывает загадкой («„куда ещё“ видит свободные места»), смысл — в описании
+    («места карты, где робот ещё не был»). Берутся первые понятные пункты: строки с версиями
+    и запретами кухни пропускаются, код, ссылки и скобки с кухней вырезаются, строка с латиницей
+    больше двух слов — пропускается. Итог не длиннее `limit` знаков."""
+    allowed = {word.lower() for word in allowed_latin}
+    text = _MD_FENCE.sub("", _HTML_COMMENT.sub("", body or ""))
+    pieces: List[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", "|", ">", "<")):
+            continue
+        line = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", line)
+        line = _URL.sub("", _MD_LINK.sub(r"\1", line))
+        if _VERSION_ANY.search(line):
+            continue
+        line = _REFS.sub("", line)
+        line = _PAREN.sub(lambda m: "" if _PAREN_KITCHEN.search(m.group(1)) else m.group(0), line)
+        line = _MD_MARK.sub("", _CODE.sub("", line))
+        latin = [word for word in _LATIN_WORD.findall(line) if word.lower() not in allowed]
+        if len(latin) > 2:
+            continue
+        for word in latin:
+            line = re.sub(rf"\b{re.escape(word)}\b", "", line)
+        line = re.sub(r"\(\s*\)", "", line)
+        line = re.sub(r"\s+([,.;:!?»)])", r"\1", line)
+        line = re.sub(r"(?:[,;]\s*){2,}", ", ", line)
+        line = re.sub(r"\s{2,}", " ", line).strip(" -—–:;,")
+        if len(line) < 24 or not re.search(r"[а-яё]{3}", line, re.IGNORECASE) or checks.problems(line, rules):
+            continue
+        sentence = line[0].upper() + line[1:]
+        pieces.append(sentence if sentence.endswith((".", "!", "?", "…")) else sentence + ".")
+        if sum(len(piece) + 1 for piece in pieces) >= limit:
+            break
+    joined = " ".join(pieces)
+    if len(joined) <= limit:
+        return joined
+    return joined[:limit].rsplit(" ", 1)[0].rstrip(" ,;:—–-") + "…"
+
+
 def is_readable(phrase: str, allowed_latin: Sequence[str] = ()) -> bool:
     """Фраза годится читателю: нет кода латиницей (кроме разрешённых имён), не оборвана на предлоге."""
     allowed = {word.lower() for word in allowed_latin}
@@ -126,6 +180,7 @@ class Storyline:
     sources: List[str] = field(default_factory=list)
     thread: Optional[str] = None
     media: List[str] = field(default_factory=list)
+    notes: Dict[str, str] = field(default_factory=dict)  # находка -> суть из описания события (для писателя)
 
     def per_day(self, days: Sequence[str]) -> List[int]:
         counts = {day: 0 for day in days}
@@ -230,6 +285,9 @@ def storylines(
                 continue
             line.highlights.append(phrase)
             line.sources.append(event.source)
+            note = gist(event.body, rules, allowed_latin)
+            if note:
+                line.notes[phrase] = note
             if len(line.highlights) >= max_highlights:
                 break
         result.append(line)

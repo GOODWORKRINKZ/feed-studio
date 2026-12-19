@@ -288,7 +288,10 @@ def main(argv=None) -> int:
     lc.add_argument("--out", type=Path, required=True)
     lc.add_argument("--all", action="store_true", help="и клипы, ждущие проверки (privacy: check)")
     args = parser.parse_args(argv)
-    commands = {"library-check": cmd_library_check, "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story, "ledger": cmd_ledger}
+    commands = {
+        "library-check": cmd_library_check, "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame,
+        "digest": cmd_digest, "story": cmd_story, "ledger": cmd_ledger,
+    }
     return commands[args.command](args)
 
 

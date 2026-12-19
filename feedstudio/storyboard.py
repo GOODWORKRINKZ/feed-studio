@@ -27,7 +27,6 @@ from .motion import (
     Item,
     Scene,
     PhotoItem,
-    TypeItem,
     VideoItem,
     chip,
     gif_frames,
@@ -148,7 +147,8 @@ def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         start = 0.9 + index * 0.35
         bullet = text_sprite(brand, "•", 56, color if not dim else brand.dim, shadow=False)
         items.append(Item(bullet, brand.margin - bullet.info["pad"], y - 8 - bullet.info["pad"], start=start, enter="pop", enter_dur=0.4))
-        item = _text_item(brand, text, 44, brand.dim if dim else brand.text, y, start, max_width=brand.content_width - 50, x=brand.margin + 44, enter="slide_left")
+        item = _text_item(brand, text, 44, brand.dim if dim else brand.text, y, start,
+                          max_width=brand.content_width - 50, x=brand.margin + 44, enter="slide_left")
         items.append(item)
         y += 58 * item.sprite.info["lines"] + 26
     return items
@@ -159,7 +159,8 @@ def build_media(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     items: List[Item] = [Item(chip(brand, scene["chip"], color), brand.margin, 200, start=0.05, enter="slide_left", enter_dur=0.5)]
     if scene.get("numbers"):
         number = scene["numbers"][0]
-        counter = CounterItem(None, brand.margin - 26, 290, start=0.2, enter="fade", brand=brand, value=int(number["value"]), size=240, color=color, prefix=number.get("prefix", ""), count_dur=1.0)
+        counter = CounterItem(None, brand.margin - 26, 290, start=0.2, enter="fade", brand=brand, value=int(number["value"]),
+                              size=240, color=color, prefix=number.get("prefix", ""), count_dur=1.0)
         items.append(counter)
     items.append(_text_item(brand, scene["title"], 64, brand.text, 560, 0.45))
     if scene.get("mascot"):
@@ -173,7 +174,8 @@ def build_stat(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     color = tuple(scene.get("color") or brand.accent)
     number = scene["numbers"][0]
     items: List[Item] = [Item(chip(brand, scene["chip"], color), brand.margin, 200, start=0.05, enter="slide_left", enter_dur=0.5)]
-    items.append(CounterItem(None, brand.margin - 26, 270, start=0.15, enter="fade", brand=brand, value=int(number["value"]), size=260, color=color, count_dur=1.3))
+    items.append(CounterItem(None, brand.margin - 26, 270, start=0.15, enter="fade", brand=brand, value=int(number["value"]),
+                             size=260, color=color, count_dur=1.3))
     items.append(_text_item(brand, scene["title"], 60, brand.text, 590, 0.4))
     widget = scene["widget"]
     fn = WIDGETS[widget["name"]](brand, brand.content_width, 640, **widget.get("params", {}))

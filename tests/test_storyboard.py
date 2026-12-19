@@ -65,8 +65,8 @@ def test_mascot_plays_to_the_end_scene_is_extended(assets, tmp_path):
     gif = next(item for item in scenes[0].items if isinstance(item, motion.GifItem))
     assert gif.play_seconds == pytest.approx(4.0)
     assert scenes[0].duration >= gif.start + 4.0, "сцена короче анимации — конец оборвётся"
-    looped = storyboard.build(brand(), {"scenes": [{"type": "title", "duration": 2.0, "title": "Т",
-                                                     "mascot": {"gif": "long.gif", "play": "loop"}}]}, tmp_path)
+    looped_board = {"scenes": [{"type": "title", "duration": 2.0, "title": "Т", "mascot": {"gif": "long.gif", "play": "loop"}}]}
+    looped = storyboard.build(brand(), looped_board, tmp_path)
     assert looped[0].duration == 2.0
 
 

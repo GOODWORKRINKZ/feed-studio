@@ -322,7 +322,6 @@ def guests_tour(brand: Brand, width: int, height: int) -> Callable[[float], Imag
 
 def nickname_anneal(brand: Brand, width: int, height: int, meetings: int = 5) -> Callable[[float], Image.Image]:
     base = panel(brand, width, height)
-    draw = ImageDraw.Draw(base)
     # силуэт человека
     cx, cy = width * 0.22, height * 0.42
     ss = 3

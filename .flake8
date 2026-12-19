@@ -1,0 +1,5 @@
+[flake8]
+# стиль black: E203 конфликтует с его срезами; длинные строки раскадровок — до 160
+max-line-length = 160
+extend-ignore = E203
+exclude = .git,__pycache__,.pytest_cache

@@ -1,8 +1,8 @@
 """Писатель: модель переписывает тексты дайджеста живым языком. Решает и проверяет код (ADR-0148).
 
-Модель получает только факты выбранных сюжетов (формулировки находок и счётчики) и возвращает
-строгий JSON. Код проверяет каждую строку: длина, запреты кухни (`checks`), латиница, числа —
-только из фактов. Не прошло — один повтор с перечнем причин; снова нет — остаётся текст кода.
+Модель получает только факты выбранных сюжетов (формулировки находок, счётчики и «пояснения» —
+суть из описаний событий) и возвращает строгий JSON. Код проверяет каждую строку: длина, запреты
+кухни (`checks`), латиница, числа — только из фактов, имена из пояснений — нельзя. Не прошло — один повтор с перечнем причин; снова нет — остаётся текст кода.
 Сюжеты, порядок, цифры и медиа модель не трогает.
 """
 
@@ -14,7 +14,7 @@ import json
 import os
 import re
 import urllib.request
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from . import checks
 
@@ -64,12 +64,40 @@ def _facts(board: dict) -> List[dict]:
             fact["кадры"] = scene["clip_titles"]
         if scene.get("where"):
             fact["где снято"] = scene["where"]
+        if scene.get("notes"):
+            fact["пояснения"] = scene["notes"]
         facts.append(fact)
     return facts
 
 
+_CAPITALIZED = re.compile(r"[А-ЯЁ][а-яё]{2,}")
+
+
+def _mid_capitals(text: str) -> set:
+    """Слова с большой буквы не в начале предложения — имена людей, клички, названия."""
+    found = set()
+    for sentence in re.split(r"(?<=[.!?…])\s+|\n+", text):
+        body = sentence.lstrip(" «\"„(—–-•")
+        for match in _CAPITALIZED.finditer(body):
+            if match.start() > 0:
+                found.add(match.group(0))
+    return found
+
+
+def _names_from_notes(board: dict) -> set:
+    """Имена из пояснений, которых нет в самих фактах: в пост они не идут (люди в описаниях изменений —
+    участники проб и гости, их имена каналу не принадлежат)."""
+    notes = " ".join(note for scene in _stories(board) for note in scene.get("notes", []))
+    if not notes:
+        return set()
+    facts = json.dumps([{key: value for key, value in fact.items() if key != "пояснения"} for fact in _facts(board)],
+                       ensure_ascii=False).lower()
+    return {word for word in _mid_capitals(notes) if word.lower() not in facts}
+
+
 def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
     editorial = profile.editorial
+    glossary = json.dumps(editorial.get("glossary", {}), ensure_ascii=False)
     facts = _facts(board)
     n = len(facts)
     allowed_numbers = sorted(_allowed_numbers(board), key=int)
@@ -92,8 +120,11 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
         "Нельзя: номера PR и задач, версии, слово «пин», ветки, файлы, имена функций и тулов латиницей, выдумывать факты.",
         f"Числа — только из этого списка: {allowed_numbers}. Если в находке сказано «стенд», «симулятор», «гости в симе» —",
         "честно скажи, что это пока на стенде или в симуляторе.",
+        *(["«Пояснения» — выдержки из описаний изменений: по ним понимай, что значит находка. Не пересказывай их",
+           "целиком, не бери из них числа и не называй людей по именам."] if any(f.get("пояснения") for f in facts) else []),
         "",
-        *([f"Словарик проекта (так понимай слова в фактах, читателю их не пересказывай буквально): {json.dumps(editorial['glossary'], ensure_ascii=False)}", ""] if editorial.get("glossary") else []),
+        *([f"Словарик проекта (так понимай слова в фактах, читателю их не пересказывай буквально): {glossary}", ""]
+          if editorial.get("glossary") else []),
         f"Сцен ровно {n}. Факты по ним, в этом порядке:",
         json.dumps(numbered, ensure_ascii=False, indent=1),
         "",
@@ -140,6 +171,7 @@ def validate(result: dict, board: dict, profile) -> List[str]:
     allowed_numbers = _allowed_numbers(board)
     stories = _stories(board)
     has_list = any(scene["type"] == "list" for scene in board["scenes"])
+    names = _names_from_notes(board)
     found: List[str] = []
 
     def check(text, limit, where):
@@ -156,6 +188,11 @@ def validate(result: dict, board: dict, profile) -> List[str]:
         for number in _NUMBER.findall(text):
             if number not in allowed_numbers:
                 found.append(f"{where}: число {number} не из фактов")
+        for name in sorted(names):
+            # имя склоняется: «Захар» — «Захаром», «Маша» — «Маше»
+            stem = name[:-1] if len(name) > 3 and name[-1] in "аяеоиыйь" else name
+            if re.search(rf"(?<![А-Яа-яЁё]){stem}[а-яё]{{0,3}}(?![а-яё])", text):
+                found.append(f"{where}: имя «{name}» из пояснений — людей по именам не называй")
 
     if has_list and len(result.get("list", [])) != len(stories):
         found.append(f"list: нужно {len(stories)} строк, а их {len(result.get('list', []))}")

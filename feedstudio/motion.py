@@ -188,7 +188,8 @@ def static(sprite: Image.Image) -> Image.Image:
     return sprite
 
 
-def wrap_lines(text: str, fnt: ImageFont.FreeTypeFont, max_width: Optional[int]) -> List[str]:
+def wrap_lines(text: str, fnt, max_width: Optional[int]) -> List[str]:
+    """Перенос по словам; fnt — шрифт или `LedFace` (нужен только `getlength`)."""
     lines: List[str] = []
     for paragraph in text.split("\n"):
         line = ""
@@ -257,6 +258,82 @@ def text_sprite(
     return static(sprite)
 
 
+class LedFace:
+    """Раскладка строки для LED-матрицы: каждый глиф ставится по целым «светодиодам», между буквами
+    ровно `gap` пустых колонок, пробел — `space` колонок, как на настоящем табло.
+
+    Сплошной вывод TrueType на 15 px округлял дробные ширины по-разному: одни пары склеивались
+    («ва»), в других появлялись дыры («раз вора чи ва ется»). Глиф берётся из шрифта по одному
+    и обрезается по чернилам — промежутки всегда одинаковые."""
+
+    def __init__(self, fnt: ImageFont.FreeTypeFont, gap: int = 1, space: Optional[int] = None):
+        self.fnt = fnt
+        self.gap = gap
+        self.space = space if space is not None else max(3, int(fnt.size * 0.3 + 0.5))
+        self._glyphs: dict = {}
+        ascent, descent = fnt.getmetrics()
+        self._margin = fnt.size // 2 + 2
+        self._height = ascent + descent + 2 * self._margin
+
+    def glyph(self, char: str) -> Tuple[Optional[Image.Image], int]:
+        """(колонки глифа во всю высоту строки или None для пустого, ширина в колонках)."""
+        if char not in self._glyphs:
+            width = int(self.fnt.getlength(char)) + 2 * self._margin
+            canvas = Image.new("1", (width, self._height), 0)
+            draw = ImageDraw.Draw(canvas)
+            draw.fontmode = "1"
+            draw.text((self._margin, self._margin), char, font=self.fnt, fill=1)
+            box = canvas.getbbox()
+            if box is None:
+                self._glyphs[char] = (None, self.space)
+            else:
+                self._glyphs[char] = (canvas.crop((box[0], 0, box[2], self._height)), box[2] - box[0])
+        return self._glyphs[char]
+
+    def _layout(self, line: str) -> Tuple[List[Tuple[int, Image.Image]], int]:
+        placed: List[Tuple[int, Image.Image]] = []
+        cursor = 0
+        previous_ink = False
+        for char in line:
+            columns, width = self.glyph(char)
+            if columns is None:
+                cursor += width
+                previous_ink = False
+                continue
+            if previous_ink:
+                cursor += self.gap
+            placed.append((cursor, columns))
+            cursor += width
+            previous_ink = True
+        return placed, cursor
+
+    def getlength(self, line: str) -> int:
+        """Ширина строки в колонках — тот же вызов, что у шрифта, поэтому годится для `wrap_lines`."""
+        return self._layout(line)[1]
+
+    def draw(self, mask: Image.Image, x: int, y: int, line: str) -> None:
+        """Нарисовать строку в маску «1»; (x, y) — как у ImageDraw.text: левый край и верх строки шрифта."""
+        for offset, columns in self._layout(line)[0]:
+            mask.paste(columns, (x + offset, y - self._margin), columns)
+
+    def render(self, line: str) -> Image.Image:
+        """Строка отдельной маской «1» во всю высоту шрифта (для проверок и превью)."""
+        ascent, descent = self.fnt.getmetrics()
+        mask = Image.new("1", (max(1, self.getlength(line)), ascent + descent), 0)
+        self.draw(mask, 0, 0, line)
+        return mask
+
+
+_LED_FACES: dict = {}
+
+
+def led_face(path: str, rows: int) -> LedFace:
+    key = (path, rows)
+    if key not in _LED_FACES:
+        _LED_FACES[key] = LedFace(font(path, rows))
+    return _LED_FACES[key]
+
+
 def led_text_sprite(
     brand: Brand,
     text: str,
@@ -270,19 +347,18 @@ def led_text_sprite(
     height — высота строки на экране; rows — сколько «светодиодов» в высоту строки.
     """
     pitch = max(3, height // rows)
-    fnt = font(brand.font, rows)
+    face = led_face(brand.font, rows)
+    fnt = face.fnt
     max_cells = None if max_width is None else max_width // pitch
-    lines = wrap_lines(text, fnt, max_cells)
+    lines = wrap_lines(text, face, max_cells)
     top = fnt.getbbox("НЁЙ")[1]  # внутренний отступ шрифта над заглавными — в матрице он лишний
     ascent, descent = fnt.getmetrics()
     step = int(round(rows * 1.18))
-    mask_w = int(max(fnt.getlength(line) for line in lines)) + 4
+    mask_w = max(face.getlength(line) for line in lines) + 4
     mask_h = step * (len(lines) - 1) + (ascent - top) + descent + 2
     mask = Image.new("1", (mask_w, mask_h), 0)
-    draw = ImageDraw.Draw(mask)
-    draw.fontmode = "1"
     for index, line in enumerate(lines):
-        draw.text((1, index * step - top + 1), line, font=fnt, fill=1)
+        face.draw(mask, 1, index * step - top + 1, line)
     on_dot = disc(max(1, int(pitch * 0.42)), color, glow=0.9)
     off_dot = disc(max(1, int(pitch * 0.30)), tuple(int(c * 0.10) for c in color))
     pad = on_dot.width

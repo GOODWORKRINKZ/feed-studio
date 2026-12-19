@@ -63,3 +63,37 @@ def test_weekly_board_builds_and_has_no_kitchen_text(tmp_path):
     small = motion.Brand(font=font, width=360, height=640, fps=10, margin=24)
     scenes = storyboard.build(small, board, tmp_path)
     assert scenes[0].name == "title" and scenes[-1].name == "outro"
+
+
+PR_BODY = """Пин ядра диалога `rob_box_dialog_core` **v0.7.166 → v0.7.168** (5 Dockerfile + зеркало байтами тега).
+
+**0.7.167** (krikz/rob_box_dialog_core#205) — находки стенда №89 (19.12.2026 03:40–03:59Z):
+- в пометке хода «куда ещё» — места карты, где робот ещё не был; срез этого хода — по словам просьбы (на стенде `list_waypoints` вытеснила список);
+- **Тул `face_group`** — повернуться на месте к людям рядом.
+- see https://github.com/krikz/rob_box_project/pull/6283 for the full rationale and the CI log of the run
+
+```
+python3 -m pytest -q
+```
+"""
+
+
+def test_gist_takes_meaning_from_the_body_without_kitchen():
+    rules = checks.compile_rules([])
+    note = editorial.gist(PR_BODY, rules)
+    assert note.startswith("В пометке хода «куда ещё» — места карты, где робот ещё не был")
+    assert "Тул — повернуться на месте к людям рядом." in note
+    for kitchen in ("0.7.", "Dockerfile", "`", "list_waypoints", "face_group", "#", "http", "pytest", "03:40"):
+        assert kitchen not in note
+    assert len(editorial.gist(PR_BODY * 5, rules, limit=120)) <= 121
+    assert editorial.gist("", rules) == ""
+
+
+def test_story_scene_carries_notes_for_the_writer():
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    event = ev("build(dialog): ядро 0.7.168 - «куда ещё» видит свободные места, экскурсия с разворотом", 2, number=6283)
+    event.body = PR_BODY
+    lines = editorial.storylines([event], prof.editorial, UNTIL)
+    board = digest.story_board(prof, lines, UNTIL - timedelta(days=7), UNTIL)
+    hook = board["scenes"][0]
+    assert hook["notes"] and "где робот ещё не был" in hook["notes"][0]

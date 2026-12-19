@@ -52,3 +52,32 @@ def test_caption_without_tags_does_not_repeat_code_blockquote():
     out, report = writer.rewrite(prof(), board, call=lambda prompt, config: json.dumps(GOOD, ensure_ascii=False))
     assert report["writer"] == "model"
     assert out["caption"].count("<blockquote") == 1
+
+
+def test_notes_reach_the_prompt_and_names_from_notes_are_refused():
+    """Пояснения из описаний — модели для смысла; имя человека оттуда в пост не проходит."""
+    board = json.loads(json.dumps(BOARD))
+    board["scenes"][1]["notes"] = ["Камера видит лицо «Захар», модель говорит «Доброе утро, Захар!» — страж вырезал имя."]
+    named = json.loads(json.dumps(GOOD))
+    named["caption"]["details"] = "Робот здоровается с Захаром по имени."
+    prompts = []
+
+    def call(prompt, config):
+        prompts.append(prompt)
+        return json.dumps(named if len(prompts) == 1 else GOOD, ensure_ascii=False)
+
+    out, report = writer.rewrite(prof(), board, call=call)
+    assert "«пояснения»" in prompts[0].lower() and "Захар" in prompts[0]
+    assert "имя «Захар» из пояснений" in prompts[1]
+    assert report == {"writer": "model", "attempts": 2}
+    assert "Захар" not in json.dumps(out, ensure_ascii=False).split('"notes"')[0]
+
+
+def test_capitalized_words_from_facts_stay_allowed():
+    board = json.loads(json.dumps(BOARD))
+    board["scenes"][1]["title"] = "Поздравляет всех с Новым годом"
+    board["scenes"][1]["notes"] = ["Оператор просит поздравить всех с Новым годом в деканате."]
+    good = json.loads(json.dumps(GOOD))
+    good["caption"]["details"] = "Робот поздравляет всех с Новым годом."
+    out, report = writer.rewrite(prof(), board, call=lambda prompt, config: json.dumps(good, ensure_ascii=False))
+    assert report["writer"] == "model"

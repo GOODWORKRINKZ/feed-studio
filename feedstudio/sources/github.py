@@ -13,7 +13,7 @@ import subprocess
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from typing import Iterable, List, Optional
+from typing import Iterable, List
 
 from ..events import Event, parse_time, parse_title
 
@@ -23,7 +23,8 @@ API = "https://api.github.com/"
 def _get(path: str) -> dict:
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token:
-        request = urllib.request.Request(API + path, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "feed-studio"})
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "feed-studio"}
+        request = urllib.request.Request(API + path, headers=headers)
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.loads(response.read().decode("utf-8"))
     if shutil.which("gh"):

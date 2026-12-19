@@ -42,3 +42,34 @@ def test_led_title_is_dot_matrix():
     sprite = motion.led_text_sprite(brand, "РОББОКС", 120, brand.accent)
     assert sprite.info["lines"] == 1
     assert sprite.width > sprite.height > 60
+
+
+def _ink_runs(mask):
+    """Колонки маски подряд: [(есть чернила, сколько колонок), …]."""
+    runs = []
+    for x in range(mask.width):
+        filled = any(mask.getpixel((x, y)) for y in range(mask.height))
+        if runs and runs[-1][0] == filled:
+            runs[-1][1] += 1
+        else:
+            runs.append([filled, 1])
+    return runs
+
+
+def test_led_letters_keep_one_dot_gap_and_never_merge():
+    """Регресс 19.12: сплошной TrueType на 15 px склеивал «ва» и рвал «раз вора чи ва ется»."""
+    face = motion.led_face(FONT, 15)
+    words = ["разворачивается", "поздравляет"]
+    runs = _ink_runs(face.render(" ".join(words)))
+    letters = [count for filled, count in runs if filled]
+    gaps = [count for filled, count in runs if not filled]
+    assert len(letters) == sum(len(word) for word in words)  # каждая буква — отдельная, ни одной склейки
+    assert gaps.count(face.space) == 1 and set(gaps) == {face.gap, face.space}
+    assert face.getlength("ва") == face.glyph("в")[1] + face.gap + face.glyph("а")[1]
+
+
+def test_led_wrap_uses_the_same_widths_as_drawing():
+    brand = themes.apply(motion.Brand(font=FONT), "led")
+    sprite = motion.led_text_sprite(brand, "Робот разворачивается и показывает экскурсию", 64, brand.accent, max_width=900)
+    assert sprite.info["lines"] == 2
+    assert sprite.width - 2 * sprite.info["pad"] <= 900 + 64
