@@ -70,7 +70,7 @@ def is_readable(phrase: str, allowed_latin: Sequence[str] = ()) -> bool:
     if any(word.lower() not in allowed for word in _LATIN_WORD.findall(phrase)):
         return False
     words = phrase.rstrip(" .,;:!?»").split()
-    return bool(words) and words[-1].lower() not in _DANGLING and len(phrase) >= 12
+    return len(words) >= 3 and words[-1].lower() not in _DANGLING and len(phrase) >= 12
 
 
 def is_kitchen(event: Event, kitchen_types: Sequence[str], kitchen_scopes: Sequence[str]) -> bool:

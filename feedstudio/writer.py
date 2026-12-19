@@ -18,7 +18,10 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import checks
 
-LIMITS = {"list": 38, "title": 58, "point": 66, "headline": 90, "line": 150, "details": 420}
+# Жёсткие пределы проверки; модели называем на 15 % меньше — запас, чтобы хороший ответ
+# не отбивался за пару лишних знаков (первый живой прогон: 43 знака при пределе 38).
+LIMITS = {"list": 42, "title": 62, "point": 70, "headline": 96, "line": 160, "details": 460}
+ASK = {key: int(value * 0.85) for key, value in LIMITS.items()}
 _NUMBER = re.compile(r"\d+")
 _LATIN = re.compile(r"\b[A-Za-z][A-Za-z0-9-]{2,}\b")
 
@@ -57,12 +60,12 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
     allowed_numbers = sorted(_allowed_numbers(board), key=int)
     numbered = [{"сюжет": i + 1, **fact} for i, fact in enumerate(facts)]
     skeleton = {
-        "list": [f"<сюжет {i + 1}: короткая строка, ≤ {LIMITS['list']} знаков>" for i in range(n)],
-        "stories": [{"title": f"<сюжет {i + 1}: заголовок сцены, ≤ {LIMITS['title']} знаков>",
-                     "points": [f"<пункт, ≤ {LIMITS['point']} знаков>", f"<пункт, ≤ {LIMITS['point']} знаков>"]} for i in range(n)],
-        "caption": {"headline": f"<заголовок поста, ≤ {LIMITS['headline']} знаков>",
-                    "lines": [f"<сюжет {i + 1}: одна фраза для поста, ≤ {LIMITS['line']} знаков>" for i in range(n)],
-                    "details": f"<2–3 предложения подробностей, ≤ {LIMITS['details']} знаков>"},
+        "list": [f"<сюжет {i + 1}: короткая строка, ≤ {ASK['list']} знаков>" for i in range(n)],
+        "stories": [{"title": f"<сюжет {i + 1}: заголовок сцены, ≤ {ASK['title']} знаков>",
+                     "points": [f"<пункт, ≤ {ASK['point']} знаков>", f"<пункт, ≤ {ASK['point']} знаков>"]} for i in range(n)],
+        "caption": {"headline": f"<заголовок поста, ≤ {ASK['headline']} знаков>",
+                    "lines": [f"<сюжет {i + 1}: одна фраза для поста, ≤ {ASK['line']} знаков>" for i in range(n)],
+                    "details": f"<2–3 предложения подробностей, ≤ {ASK['details']} знаков>"},
     }
     lines = [
         f"Ты — редактор канала «{profile.title}». Аудитория: {editorial.get('audience', 'читатели канала')}.",
