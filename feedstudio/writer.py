@@ -53,7 +53,17 @@ def _facts(board: dict) -> List[dict]:
 def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
     editorial = profile.editorial
     facts = _facts(board)
-    allowed_numbers = sorted(_allowed_numbers(board))
+    n = len(facts)
+    allowed_numbers = sorted(_allowed_numbers(board), key=int)
+    numbered = [{"сюжет": i + 1, **fact} for i, fact in enumerate(facts)]
+    skeleton = {
+        "list": [f"<сюжет {i + 1}: короткая строка, ≤ {LIMITS['list']} знаков>" for i in range(n)],
+        "stories": [{"title": f"<сюжет {i + 1}: заголовок сцены, ≤ {LIMITS['title']} знаков>",
+                     "points": [f"<пункт, ≤ {LIMITS['point']} знаков>", f"<пункт, ≤ {LIMITS['point']} знаков>"]} for i in range(n)],
+        "caption": {"headline": f"<заголовок поста, ≤ {LIMITS['headline']} знаков>",
+                    "lines": [f"<сюжет {i + 1}: одна фраза для поста, ≤ {LIMITS['line']} знаков>" for i in range(n)],
+                    "details": f"<2–3 предложения подробностей, ≤ {LIMITS['details']} знаков>"},
+    }
     lines = [
         f"Ты — редактор канала «{profile.title}». Аудитория: {editorial.get('audience', 'читатели канала')}.",
         "Перепиши тексты еженедельного ролика и поста живым, простым русским языком: глагол впереди, без канцелярита,",
@@ -62,17 +72,12 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
         f"Числа — только из этого списка: {allowed_numbers}. Если в находке сказано «стенд», «симулятор», «гости в симе» —",
         "честно скажи, что это пока на стенде или в симуляторе.",
         "",
-        "Факты по сюжетам недели (в этом порядке):",
-        json.dumps(facts, ensure_ascii=False, indent=1),
+        f"Сюжетов ровно {n}. Факты по ним, в этом порядке:",
+        json.dumps(numbered, ensure_ascii=False, indent=1),
         "",
-        "Верни строго JSON без пояснений:",
-        json.dumps({
-            "list": [f"короткая строка о сюжете, ≤ {LIMITS['list']} знаков — по одной на сюжет, в том же порядке"],
-            "stories": [{"title": f"заголовок сцены ≤ {LIMITS['title']} знаков", "points": [f"2–3 пункта ≤ {LIMITS['point']} знаков"]}],
-            "caption": {"headline": f"заголовок поста ≤ {LIMITS['headline']} знаков",
-                        "lines": [f"по строке на сюжет ≤ {LIMITS['line']} знаков"],
-                        "details": f"2–3 предложения подробностей ≤ {LIMITS['details']} знаков"},
-        }, ensure_ascii=False, indent=1),
+        f"Верни строго JSON по этому скелету: в `list`, `stories` и `caption.lines` — ровно по {n} элемента(ов),",
+        "i-й элемент — про i-й сюжет; в `points` у каждого сюжета — 2 или 3 пункта. Без пояснений вокруг JSON.",
+        json.dumps(skeleton, ensure_ascii=False, indent=1),
     ]
     if problems:
         lines += ["", "В прошлом ответе были ошибки — исправь их:", *[f"- {p}" for p in problems]]
