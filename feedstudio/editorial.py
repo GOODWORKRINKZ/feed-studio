@@ -1,0 +1,205 @@
+"""Редакция: события ленты -> сюжеты (темы) -> выбор того, что показать. Решает код (ADR-0148).
+
+1. **Кухня** — сборки, пины, CI, правки тестов — не тема поста, только счётчик.
+   Но «ядро 0.7.168 — «куда ещё» видит свободные места» — это поведение: номер версии
+   срезается, описание остаётся.
+2. **Сюжет** — тема профиля (области коммитов + слова). Событие попадает в первую тему,
+   у которой совпала область, иначе — по словам. Без темы — в «прочее».
+3. **Сила сюжета** — новинки (feat) весят больше правок, свежие события — больше старых
+   (затухание с полупериодом `half_life_days`), вес темы из профиля, минус уже показанное.
+4. **Находки** сюжета — очищенные от жаргона формулировки самых свежих новинок, без повторов.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Dict, Iterable, List, Optional, Sequence
+
+from . import checks
+from .events import Event
+
+HIGHLIGHT_KINDS = ("merged_pr", "commit", "photo", "video", "note")
+KIND_WEIGHT = {"closed_issue": 0.3}
+
+DEFAULT_KITCHEN_TYPES = ("build", "chore", "ci", "deps", "test", "docs", "refactor", "style", "lint", "perf", "revert")
+FEATURE_TYPES = ("feat",)
+
+_REFS = re.compile(r"\s*\([^()]*(?:#\d{2,6}|\b\d{1,2}\.\d{1,2}\b)[^()]*\)|#\d{2,6}")
+_PIN_ANY = re.compile(r"\s*[—–-]?\s*\bпин\s+(?:ядра\s+)?v?\d+\.\d+\.\d+(?:\s*(?:→|->)\s*v?\d+\.\d+\.\d+)?\s*(?:и\s+)?", re.IGNORECASE)
+_VERSION_HEAD = re.compile(
+    r"^(?:пин\s+)?(?:[\w-]*core\s+)?(?:ядр[оа]\s+)?(?:диалога\s+)?v?\d+\.\d+\.\d+"
+    r"(?:\s*(?:→|->)\s*v?\d+\.\d+\.\d+)?\s*(?:[-—–:]\s*|$)",
+    re.IGNORECASE,
+)
+_IDENT_HEAD = re.compile(r"^[A-Za-z_][\w./-]*(?:\s+v\d+)?\s*[—–-]\s+")
+_CODE = re.compile(r"`[^`]*`|\b[a-z]+_[a-z0-9_]+\b|\b[a-z]+[A-Z]\w*\b")
+_PIN_ONLY = re.compile(r"^(?:пин|pin|bump|обнов\w*\s+(?:ядр|пин))", re.IGNORECASE)
+_PIN_TAIL = re.compile(r"[;,]\s*(?:и\s+)?пин[^;]*$", re.IGNORECASE)
+_LATIN_WORD = re.compile(r"\b[A-Za-z][A-Za-z0-9-]{2,}\b")
+_DANGLING = {"в", "во", "на", "к", "ко", "с", "со", "и", "или", "а", "но", "по", "от", "до", "из", "за", "для", "без", "о", "об", "у"}
+
+
+def clean_subject(subject: str) -> str:
+    """Тема коммита -> фраза для читателя: без номеров, версий, идентификаторов кода."""
+    text = _REFS.sub("", subject or "").strip()
+    previous = None
+    while previous != text:
+        previous = text
+        text = _VERSION_HEAD.sub("", text).strip()
+        text = _IDENT_HEAD.sub("", text).strip()
+    text = _PIN_TAIL.sub("", text)
+    text = _PIN_ANY.sub(", ", text)
+    text = _CODE.sub("", text)
+    text = re.sub(r"\(\s*\)", "", text)
+    text = re.sub(r"\s+([,.;:)])", r"\1", text)
+    text = re.sub(r"(?:,\s*){2,}", ", ", text)
+    text = re.sub(r"\s{2,}", " ", text).strip(" -—–:;,.")
+    text = re.sub(r"^[,;:\s]+", "", text)
+    for index, char in enumerate(text):
+        if char.isalpha():
+            return text[:index] + char.upper() + text[index + 1 :]
+    return text
+
+
+def is_readable(phrase: str, allowed_latin: Sequence[str] = ()) -> bool:
+    """Фраза годится читателю: нет кода латиницей (кроме разрешённых имён), не оборвана на предлоге."""
+    allowed = {word.lower() for word in allowed_latin}
+    if any(word.lower() not in allowed for word in _LATIN_WORD.findall(phrase)):
+        return False
+    words = phrase.rstrip(" .,;:!?»").split()
+    return bool(words) and words[-1].lower() not in _DANGLING and len(phrase) >= 12
+
+
+def is_kitchen(event: Event, kitchen_types: Sequence[str], kitchen_scopes: Sequence[str]) -> bool:
+    """Кухня: служебный тип или область без описания поведения, голый пин, WIP."""
+    if event.kind in ("run",):
+        return True
+    if (event.title or "").lower().startswith(("wip", "[wip]")):
+        return True
+    if event.scopes and all(scope in kitchen_scopes for scope in event.scopes):
+        return True
+    cleaned = clean_subject(event.subject or event.title)
+    if not cleaned or _PIN_ONLY.match(cleaned) or len(cleaned) < 12:
+        return True
+    if event.type in kitchen_types:
+        # «build(dialog): ядро 0.7.168 - «куда ещё» видит свободные места» — поведение, не кухня
+        return not _VERSION_HEAD.match(_REFS.sub("", event.subject or "").strip())
+    return False
+
+
+@dataclass
+class Topic:
+    id: str
+    title: str
+    chip: str
+    scopes: List[str] = field(default_factory=list)
+    words: List[str] = field(default_factory=list)
+    weight: float = 1.0
+    widget: Optional[str] = None
+    mascot: Optional[str] = None
+    color: Optional[List[int]] = None
+    tags: List[str] = field(default_factory=list)
+
+    def matches_scope(self, event: Event) -> bool:
+        return any(scope in self.scopes for scope in event.scopes)
+
+    def matches_words(self, event: Event) -> bool:
+        low = f"{event.title} {event.body[:300]}".lower()
+        return any(word in low for word in self.words)
+
+
+@dataclass
+class Storyline:
+    topic: Topic
+    events: List[Event] = field(default_factory=list)
+    score: float = 0.0
+    features: int = 0
+    fixes: int = 0
+    highlights: List[str] = field(default_factory=list)
+    sources: List[str] = field(default_factory=list)
+
+    def per_day(self, days: Sequence[str]) -> List[int]:
+        counts = {day: 0 for day in days}
+        for event in self.events:
+            key = event.at.strftime("%Y-%m-%d")
+            if key in counts:
+                counts[key] += 1
+        return [counts[day] for day in days]
+
+
+def topics_from_profile(editorial: dict) -> List[Topic]:
+    return [Topic(**{key: value for key, value in raw.items() if key in Topic.__dataclass_fields__}) for raw in editorial.get("topics", [])]
+
+
+def _words(text: str) -> set:
+    return {word for word in re.findall(r"[а-яёa-z]{4,}", text.lower())}
+
+
+def _similar(a: str, b: str) -> bool:
+    wa, wb = _words(a), _words(b)
+    if not wa or not wb:
+        return False
+    return len(wa & wb) / min(len(wa), len(wb)) >= 0.6
+
+
+def assign(events: Iterable[Event], topics: Sequence[Topic]) -> Dict[str, List[Event]]:
+    groups: Dict[str, List[Event]] = {topic.id: [] for topic in topics}
+    groups["other"] = []
+    for event in events:
+        topic = next((t for t in topics if t.matches_scope(event)), None)
+        topic = topic or next((t for t in topics if t.matches_words(event)), None)
+        groups[topic.id if topic else "other"].append(event)
+    return groups
+
+
+def storylines(
+    events: Sequence[Event],
+    editorial: dict,
+    until: datetime,
+    covered: Optional[Dict[str, float]] = None,
+    half_life_days: float = 3.0,
+    max_highlights: int = 4,
+) -> List[Storyline]:
+    """Сюжеты по силе, сильнейший первым. covered: {topic_id: доля штрафа 0..1} — уже показанное."""
+    topics = topics_from_profile(editorial)
+    kitchen_types = editorial.get("kitchen_commit_types", DEFAULT_KITCHEN_TYPES)
+    kitchen_scopes = editorial.get("kitchen_scopes", ())
+    allowed_latin = editorial.get("allowed_latin", ())
+    highlight_kinds = tuple(editorial.get("highlight_kinds", HIGHLIGHT_KINDS))
+    rules = checks.compile_rules(editorial.get("forbidden_patterns", []))
+    visible = [event for event in events if not is_kitchen(event, kitchen_types, kitchen_scopes)]
+    groups = assign(visible, topics)
+    result = []
+    for topic in topics:
+        items = sorted(groups.get(topic.id, []), key=lambda e: e.at, reverse=True)
+        if not items:
+            continue
+        line = Storyline(topic=topic, events=items)
+        freshness = 0.0
+        for event in items:
+            is_feature = event.type in FEATURE_TYPES or (event.type in kitchen_types and event.kind == "merged_pr")
+            line.features += 1 if is_feature else 0
+            line.fixes += 0 if is_feature else 1
+            age_days = max(0.0, (until - event.at).total_seconds() / 86400)
+            kind_weight = KIND_WEIGHT.get(event.kind, 1.0)
+            freshness += kind_weight * (2.0 if is_feature else 0.5) * 0.5 ** (age_days / half_life_days)
+        mass = math.log1p(2 * line.features + 0.5 * line.fixes)
+        line.score = topic.weight * (mass + 0.6 * math.log1p(freshness)) * (1 - 0.7 * (covered or {}).get(topic.id, 0.0))
+        candidates = [e for e in items if e.kind in highlight_kinds]
+        features_first = sorted(candidates, key=lambda e: (e.type not in FEATURE_TYPES, -e.at.timestamp()))
+        for event in features_first:
+            phrase = clean_subject(event.subject or event.title)
+            if not is_readable(phrase, allowed_latin) or checks.problems(phrase, rules):
+                continue
+            if any(_similar(phrase, other) for other in line.highlights):
+                continue
+            line.highlights.append(phrase)
+            line.sources.append(event.source)
+            if len(line.highlights) >= max_highlights:
+                break
+        result.append(line)
+    result.sort(key=lambda line: line.score, reverse=True)
+    return result

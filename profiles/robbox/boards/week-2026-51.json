@@ -14,7 +14,8 @@
    "title": "Неделя РОББОКСа",
    "subtitle": "что робот научился делать",
    "mascot": {
-    "gif": "new_year_eve.gif"
+    "gif": "new_year_eve.gif",
+    "from": 2.3
    }
   },
   {
@@ -111,7 +112,8 @@
     }
    ],
    "mascot": {
-    "gif": "hypnotoad.gif"
+    "gif": "hypnotoad.gif",
+    "speed": 1.3
    },
    "caption": "и «Гипножаба» с радужными губами",
    "sources": [

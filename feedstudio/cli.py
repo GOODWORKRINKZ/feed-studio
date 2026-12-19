@@ -19,7 +19,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import motion, storyboard, themes
+from . import digest, editorial, motion, profile, sources, storyboard, themes
+from .events import Event, parse_time
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -128,6 +129,29 @@ def cmd_render(args) -> int:
     return 0
 
 
+def cmd_digest(args) -> int:
+    """Лента -> сюжеты -> раскадровка дайджеста. События можно сохранить и переиспользовать (офлайн)."""
+    prof = profile.load_profile(args.profile)
+    since = parse_time(args.since)
+    until = parse_time(args.until)
+    if args.events and Path(args.events).exists():
+        events = [Event.from_json(json.loads(line)) for line in Path(args.events).read_text(encoding="utf-8").splitlines() if line.strip()]
+    else:
+        events = sources.collect(prof.sources, since, until, prof.root)
+        if args.events:
+            Path(args.events).write_text("".join(json.dumps(e.to_json(), ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+    runs = [event for event in events if event.kind == "run"]
+    lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until)
+    board = digest.weekly_board(prof, lines, runs, since, until, top=args.top, theme=args.theme)
+    Path(args.out).write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"событий: {len(events)} (прогонов {len(runs)}), сюжетов: {len(lines)}, тема ролика: {board['theme']}")
+    for line in lines:
+        mark = "*" if any(s.get("chip") == line.topic.chip for s in board["scenes"]) else " "
+        print(f" {mark} {line.score:5.2f} {line.topic.id:8s} новинок {line.features:3d} правок {line.fixes:3d} | {(line.highlights or [''])[0][:90]}")
+    print("раскадровка:", args.out)
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -148,8 +172,16 @@ def main(argv=None) -> int:
             p.add_argument("--last", type=int, required=True)
         if name == "frame":
             p.add_argument("--at", type=float, required=True)
+    d = sub.add_parser("digest", help="лента -> сюжеты -> раскадровка дайджеста")
+    d.add_argument("--profile", type=Path, required=True)
+    d.add_argument("--since", required=True, help="начало окна, ISO (2026-12-12 или 2026-12-12T00:00:00Z)")
+    d.add_argument("--until", required=True)
+    d.add_argument("--out", type=Path, required=True)
+    d.add_argument("--events", type=Path, help="JSONL событий: есть — читать отсюда, нет — собрать и сохранить сюда")
+    d.add_argument("--top", type=int, default=3)
+    d.add_argument("--theme", default="")
     args = parser.parse_args(argv)
-    return {"render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame}[args.command](args)
+    return {"render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest}[args.command](args)
 
 
 if __name__ == "__main__":

@@ -44,24 +44,6 @@
    "workflow_runs": [
     "L: Deploy and Verify"
    ]
-  },
-  {
-   "type": "folder",
-   "path": "quest_videos",
-   "media": [
-    "mp4",
-    "jpg",
-    "png"
-   ],
-   "privacy": [
-    "mute_audio",
-    "check_faces"
-   ]
-  },
-  {
-   "type": "hil_runs",
-   "host": "sandbox",
-   "path": "/home/ros2/rob_box_hilvideo/out"
   }
  ],
  "editorial": {
@@ -114,7 +96,231 @@
    "#цифры",
    "#честность"
   ],
-  "honesty": "цифра без источника не рисуется; красное называем красным"
+  "honesty": "цифра без источника не рисуется; красное называем красным",
+  "allowed_latin": [
+   "Nav2",
+   "ROS",
+   "LED",
+   "Gazebo",
+   "Quest",
+   "HIL",
+   "AprilTag",
+   "OAK-D",
+   "Telegram"
+  ],
+  "theme": "",
+  "themes": [
+   "neon",
+   "blueprint",
+   "led",
+   "paper"
+  ],
+  "digest": {
+   "kicker": "ДНЕВНИК",
+   "title": "Неделя РОББОКСа",
+   "subtitle": "что нового у робота",
+   "mascot_intro": {
+    "gif": "new_year_eve.gif",
+    "from": 2.3
+   },
+   "list_title": "За неделю у робота:",
+   "runs_chip": "ЦИФРЫ",
+   "runs_title": "раз робот получил обновление за неделю",
+   "runs_caption": "успешные выкатки по дням",
+   "runs_sentence": "Робот обновлялся за неделю",
+   "outro_title": "РОББОКС",
+   "outro_subtitle": "дневник робота · @robbox_project",
+   "mascot_outro": "happy.gif",
+   "tags": [
+    "#роббокс",
+    "#дневник"
+   ]
+  },
+  "topics": [
+   {
+    "id": "face",
+    "title": "Лицо робота",
+    "chip": "ЛИЦО",
+    "scopes": [
+     "face",
+     "animations",
+     "led",
+     "led_matrix"
+    ],
+    "words": [
+     "эффект лица",
+     "анимац",
+     "вайб",
+     "гипножаб"
+    ],
+    "weight": 1.0,
+    "mascot": {
+     "gif": "hypnotoad.gif",
+     "speed": 1.3
+    },
+    "color": [
+     255,
+     0,
+     140
+    ],
+    "tags": [
+     "#светодиоды"
+    ]
+   },
+   {
+    "id": "nav",
+    "title": "Навигация",
+    "chip": "НАВИГАЦИЯ",
+    "scopes": [
+     "nav",
+     "nav2",
+     "find_person",
+     "nav-tools",
+     "teleop",
+     "rtabmap",
+     "localization"
+    ],
+    "words": [
+     "подъех",
+     "подъезд",
+     "за человеком",
+     "поворот",
+     "маршрут"
+    ],
+    "weight": 1.25,
+    "widget": "approach_follow",
+    "tags": [
+     "#навигация"
+    ]
+   },
+   {
+    "id": "dialog",
+    "title": "Разговор и поручения",
+    "chip": "ДИАЛОГ",
+    "scopes": [
+     "dialog",
+     "dialog-core",
+     "tars",
+     "mcp"
+    ],
+    "words": [
+     "экскурс",
+     "гост",
+     "гид",
+     "куда ещё",
+     "коммивояж",
+     "поручен"
+    ],
+    "weight": 1.15,
+    "widget": "guests_tour",
+    "color": [
+     255,
+     200,
+     0
+    ],
+    "tags": [
+     "#люди"
+    ]
+   },
+   {
+    "id": "faces",
+    "title": "Лица и клички",
+    "chip": "ЛИЦА",
+    "scopes": [
+     "perception",
+     "faces",
+     "vision"
+    ],
+    "words": [
+     "кличк",
+     "примет",
+     "встреч"
+    ],
+    "weight": 1.1,
+    "widget": "nickname_anneal",
+    "color": [
+     34,
+     211,
+     238
+    ],
+    "tags": [
+     "#люди"
+    ]
+   },
+   {
+    "id": "voice",
+    "title": "Голос",
+    "chip": "ГОЛОС",
+    "scopes": [
+     "voice",
+     "music",
+     "stt",
+     "tts",
+     "audio"
+    ],
+    "words": [
+     "голос",
+     "речь",
+     "вейк",
+     "слышит",
+     "музык"
+    ],
+    "weight": 1.0,
+    "tags": [
+     "#голос"
+    ]
+   },
+   {
+    "id": "sim",
+    "title": "Симулятор",
+    "chip": "СИМУЛЯТОР",
+    "scopes": [
+     "sim",
+     "hil",
+     "gazebo"
+    ],
+    "words": [
+     "gazebo",
+     "симулят",
+     "стенд"
+    ],
+    "weight": 0.9,
+    "widget": "ceiling_markers",
+    "color": [
+     168,
+     85,
+     247
+    ],
+    "tags": [
+     "#симуляция"
+    ]
+   },
+   {
+    "id": "bridge",
+    "title": "Мостик в шлеме",
+    "chip": "МОСТИК",
+    "scopes": [
+     "quest",
+     "site",
+     "site-gateway",
+     "supervisor",
+     "avatar"
+    ],
+    "words": [
+     "шлем",
+     "мостик",
+     "пульт",
+     "консол"
+    ],
+    "weight": 0.95,
+    "color": [
+     0,
+     230,
+     200
+    ],
+    "tags": []
+   }
+  ]
  },
  "assets": {
   "mascot": "../../../rob_box_project/docs/assets/animations"

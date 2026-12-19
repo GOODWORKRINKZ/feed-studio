@@ -1,0 +1,107 @@
+"""Источник: репозиторий GitHub — влитые PR, закрытые issue, прогоны workflow.
+
+Токен — из GH_TOKEN или GITHUB_TOKEN (только чтение); без токена — `gh api`, если он есть.
+Сеть вызывается только здесь; редакция и раскадровка работают на уже собранных событиях.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from typing import Iterable, List, Optional
+
+from ..events import Event, parse_time, parse_title
+
+API = "https://api.github.com/"
+
+
+def _get(path: str) -> dict:
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        request = urllib.request.Request(API + path, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "feed-studio"})
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read().decode("utf-8"))
+    if shutil.which("gh"):
+        out = subprocess.run(["gh", "api", path], capture_output=True, check=True, timeout=120)
+        return json.loads(out.stdout.decode("utf-8"))
+    raise RuntimeError("нет GH_TOKEN/GITHUB_TOKEN и нет gh — GitHub недоступен")
+
+
+def _search(query: str, limit: int = 1000) -> Iterable[dict]:
+    for page in range(1, limit // 100 + 1):
+        data = _get(f"search/issues?q={urllib.parse.quote(query)}&per_page=100&page={page}&sort=updated")
+        items = data.get("items", [])
+        yield from items
+        if len(items) < 100:
+            break
+
+
+def merged_prs(repo: str, since: datetime, until: datetime) -> List[Event]:
+    query = f"repo:{repo} is:pr is:merged merged:{since:%Y-%m-%dT%H:%M:%SZ}..{until:%Y-%m-%dT%H:%M:%SZ}"
+    events = []
+    for item in _search(query):
+        parsed = parse_title(item["title"])
+        events.append(Event(
+            id=f"gh:{repo}:pr:{item['number']}", kind="merged_pr", at=parse_time(item.get("closed_at") or item["updated_at"]),
+            title=item["title"], body=(item.get("body") or "")[:4000], url=item["html_url"], source=f"PR #{item['number']}",
+            type=parsed["type"], scopes=parsed["scopes"], subject=parsed["subject"],
+            labels=[label["name"] for label in item.get("labels", [])], refs=parsed["refs"],
+        ))
+    return events
+
+
+def closed_issues(repo: str, since: datetime, until: datetime) -> List[Event]:
+    query = f"repo:{repo} is:issue is:closed reason:completed closed:{since:%Y-%m-%dT%H:%M:%SZ}..{until:%Y-%m-%dT%H:%M:%SZ}"
+    events = []
+    for item in _search(query, limit=300):
+        parsed = parse_title(item["title"])
+        events.append(Event(
+            id=f"gh:{repo}:issue:{item['number']}", kind="closed_issue", at=parse_time(item["closed_at"]),
+            title=item["title"], body=(item.get("body") or "")[:4000], url=item["html_url"], source=f"issue #{item['number']}",
+            type=parsed["type"], scopes=parsed["scopes"], subject=parsed["subject"],
+            labels=[label["name"] for label in item.get("labels", [])], refs=parsed["refs"],
+        ))
+    return events
+
+
+def workflow_runs(repo: str, workflow_name: str, since: datetime, until: datetime, conclusion: str = "success") -> List[Event]:
+    flows = _get(f"repos/{repo}/actions/workflows?per_page=100").get("workflows", [])
+    match = [flow for flow in flows if flow["name"] == workflow_name]
+    if not match:
+        return []
+    events = []
+    page = 1
+    while True:
+        data = _get(f"repos/{repo}/actions/workflows/{match[0]['id']}/runs?created={since:%Y-%m-%d}..{until:%Y-%m-%d}&per_page=100&page={page}")
+        runs = data.get("workflow_runs", [])
+        for run in runs:
+            if conclusion and run.get("conclusion") != conclusion:
+                continue
+            events.append(Event(
+                id=f"gh:{repo}:run:{run['id']}", kind="run", at=parse_time(run["created_at"]), title=workflow_name,
+                url=run["html_url"], source=f"Actions «{workflow_name}», прогон {run['id']}", labels=[workflow_name],
+                numbers={"run": 1},
+            ))
+        if len(runs) < 100:
+            break
+        page += 1
+    return events
+
+
+def collect(spec: dict, since: datetime, until: datetime) -> List[Event]:
+    """Все события одного источника `{"type": "github", "repo": ..., "events": [...], "workflow_runs": [...]}`."""
+    repo = spec["repo"]
+    kinds = spec.get("events", ["merged_pr", "closed_issue"])
+    events: List[Event] = []
+    if "merged_pr" in kinds:
+        events += merged_prs(repo, since, until)
+    if "closed_issue" in kinds:
+        events += closed_issues(repo, since, until)
+    for name in spec.get("workflow_runs", []):
+        events += workflow_runs(repo, name, since, until)
+    return events

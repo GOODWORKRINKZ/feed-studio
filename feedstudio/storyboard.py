@@ -68,10 +68,16 @@ def _text_item(brand: Brand, text: str, size: int, color, y: float, start: float
     return Item(sprite, x, y - pad, start=start, enter=enter or brand.enter, **kw)
 
 
-def _mascot(brand: Brand, assets: Path, spec: dict, y: float, start: float, scale: int = 3) -> GifItem:
+def _mascot(brand: Brand, assets: Path, spec, y: float, start: float, scale: int = 3) -> GifItem:
+    """Лицо-маскот из GIF. spec — имя файла или {gif, from, speed, play: full|loop, crop}."""
+    if isinstance(spec, str):
+        spec = {"gif": spec}
     frames, durations = gif_frames(assets / spec["gif"], crop=tuple(spec.get("crop", (0, 0, 314, 70))), scale=scale)
     width = frames[0].width
-    return GifItem(None, (brand.width - width) / 2, y, start=start, enter="pop", enter_dur=0.6, frames=frames, durations=durations)
+    return GifItem(
+        None, (brand.width - width) / 2, y, start=start, enter="pop", enter_dur=0.6, frames=frames, durations=durations,
+        offset=float(spec.get("from", 0.0)), speed=float(spec.get("speed", 1.0)), play_full=spec.get("play", "full") == "full",
+    )
 
 
 def _below(item: Item, gap: int) -> float:
@@ -113,10 +119,16 @@ def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     items.append(title)
     panel_y = int(title.y + title.sprite.height - title.sprite.info["pad"]) + 36
     panel_h = 640
-    widget = scene["widget"]
-    factory = WIDGETS[widget["name"]]
-    fn = factory(brand, brand.content_width, panel_h, **widget.get("params", {}))
-    items.append(DrawItem(None, brand.margin, panel_y, start=0.35, enter="zoom", enter_dur=0.6, fn=fn))
+    if scene.get("widget"):
+        widget = scene["widget"]
+        factory = WIDGETS[widget["name"]]
+        fn = factory(brand, brand.content_width, panel_h, **widget.get("params", {}))
+        items.append(DrawItem(None, brand.margin, panel_y, start=0.35, enter="zoom", enter_dur=0.6, fn=fn))
+    elif scene.get("mascot"):
+        mascot = _mascot(brand, assets, scene["mascot"], panel_y + panel_h / 2 - 105, 0.35)
+        items.append(mascot)
+    else:
+        raise StoryboardError("сцене story нужен widget или mascot")
     y = panel_y + panel_h + 60
     for index, point in enumerate(scene.get("points", [])):
         dim = point.startswith("~")
@@ -187,7 +199,13 @@ def build(brand: Brand, board: dict, assets: Path) -> List[Scene]:
         if kind not in BUILDERS:
             raise StoryboardError(f"неизвестная сцена {kind!r}; есть {sorted(BUILDERS)}")
         _require_sources(spec)
-        scenes.append(Scene(float(spec["duration"]), BUILDERS[kind](brand, spec, assets), name=kind))
+        items = BUILDERS[kind](brand, spec, assets)
+        duration = float(spec["duration"])
+        for item in items:
+            # маскот доигрывает до конца: «2027» на лице не должен обрываться сменой кадра
+            if isinstance(item, GifItem) and item.play_full:
+                duration = max(duration, item.start + item.play_seconds + item.exit_dur + 0.25)
+        scenes.append(Scene(round(duration, 2), items, name=kind))
     return scenes
 
 

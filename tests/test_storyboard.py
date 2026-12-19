@@ -54,3 +54,25 @@ def test_board_builds_and_renders_every_scene(assets):
     for second in range(9):
         frame = video.frame_at(second + 0.6)
         assert frame.size == (360, 640)
+
+
+def test_mascot_plays_to_the_end_scene_is_extended(assets, tmp_path):
+    """Шифу 19.12: «2027» на лице не успевал — сцена обязана дать маскоту доиграть."""
+    frames = [Image.new("RGB", (441, 70), (0, 0, i * 20)) for i in range(10)]
+    frames[0].save(tmp_path / "long.gif", save_all=True, append_images=frames[1:], duration=500, loop=0)  # 5 с
+    board = {"scenes": [{"type": "title", "duration": 2.0, "title": "Т", "mascot": {"gif": "long.gif", "from": 1.0}}]}
+    scenes = storyboard.build(brand(), board, tmp_path)
+    gif = next(item for item in scenes[0].items if isinstance(item, motion.GifItem))
+    assert gif.play_seconds == pytest.approx(4.0)
+    assert scenes[0].duration >= gif.start + 4.0, "сцена короче анимации — конец оборвётся"
+    looped = storyboard.build(brand(), {"scenes": [{"type": "title", "duration": 2.0, "title": "Т",
+                                                     "mascot": {"gif": "long.gif", "play": "loop"}}]}, tmp_path)
+    assert looped[0].duration == 2.0
+
+
+def test_long_final_hold_frame_does_not_stretch_scene(tmp_path):
+    frames = [Image.new("RGB", (441, 70), (i * 30, 0, 0)) for i in range(4)]
+    frames[0].save(tmp_path / "hold.gif", save_all=True, append_images=frames[1:], duration=[100, 100, 100, 4000], loop=0)
+    scenes = storyboard.build(brand(), {"scenes": [{"type": "outro", "duration": 1.0, "title": "К", "mascot": "hold.gif"}]}, tmp_path)
+    gif = next(item for item in scenes[0].items if isinstance(item, motion.GifItem))
+    assert gif.play_seconds == pytest.approx(0.8)

@@ -440,15 +440,35 @@ class Item:
 
 @dataclass
 class GifItem(Item):
+    """GIF-маскот. offset — с какой секунды анимации начать, speed — ускорение,
+    play_full — сцена обязана дать доиграть до конца (storyboard удлиняет сцену)."""
+
     frames: List[Image.Image] = field(default_factory=list)
     durations: List[float] = field(default_factory=list)
     pixelated: bool = True
+    offset: float = 0.0
+    speed: float = 1.0
+    play_full: bool = True
+
+    @property
+    def total(self) -> float:
+        return sum(self.durations)
+
+    @property
+    def play_seconds(self) -> float:
+        """Сколько секунд сцены нужно, чтобы анимация доиграла от offset до конца.
+
+        Длинный последний кадр (пауза на улыбке, > 1 с) засчитывается как 0,5 с: анимация
+        уже доиграна, ждать паузу целиком незачем.
+        """
+        tail = max(0.0, self.durations[-1] - 0.5) if self.durations and self.durations[-1] > 1.0 else 0.0
+        return max(0.0, self.total - tail - self.offset) / max(0.1, self.speed)
 
     def sprite_at(self, t: float) -> Optional[Image.Image]:
         if not self.frames:
             return None
-        total = sum(self.durations)
-        local = (t - self.start) % total
+        total = self.total
+        local = ((t - self.start) * self.speed + self.offset) % total
         for frame, duration in zip(self.frames, self.durations):
             if local < duration:
                 return frame
