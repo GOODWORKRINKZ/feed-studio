@@ -49,6 +49,7 @@ WIDGETS: Dict[str, Callable] = {
     "ceiling_markers": widgets.ceiling_markers,
     "day_bars": widgets.day_bars,
     "big_number": widgets.big_number,
+    "trajectory_compare": widgets.trajectory_compare,
 }
 
 

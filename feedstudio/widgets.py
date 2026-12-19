@@ -495,3 +495,94 @@ def big_number(brand: Brand, width: int, height: int, value: int = 0, caption: s
         return canvas
 
     return draw_frame
+
+
+# --------------------------------------------------------------------------- траектории: истина и оценка робота
+
+
+def _load_track(path: str, points: int = 320):
+    """poses.csv прогона HIL: t, tx, ty (истина Gazebo), ex, ey (оценка робота). Прореживание до points точек."""
+    import csv
+
+    rows = []
+    with open(path, encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            if row.get("ex") in ("", None):
+                continue
+            rows.append((float(row["t"]), float(row["tx"]), float(row["ty"]), float(row["ex"]), float(row["ey"])))
+    if not rows:
+        raise ValueError(f"в {path} нет строк с оценкой позиции")
+    worst = max(math.hypot(r[1] - r[3], r[2] - r[4]) for r in rows)  # максимум — по всем строкам, не по прореженным
+    step = max(1, len(rows) // points)
+    return rows[::step] + ([rows[-1]] if (len(rows) - 1) % step else []), worst
+
+
+def _fmt_error(meters: float) -> str:
+    if meters < 1.0:
+        return f"{meters * 100:.0f} см"
+    return f"{meters:.1f} м".replace(".", ",")
+
+
+def trajectory_compare(brand: Brand, width: int, height: int, runs: Sequence[dict] = (), play: float = 5.0) -> Callable[[float], Image.Image]:
+    """Два прогона рядом: тонкая линия — где робот был на самом деле, цветная — где он себя считал.
+
+    Ошибка — расстояние между ними (живой счётчик), в конце — максимум за прогон. Данные — poses.csv прогонов.
+    """
+    base = panel(brand, width, height)
+    gap = 24
+    sub_w = (width - 3 * gap) // 2
+    sub_h = height - 150
+    tracks = []
+    for index, run in enumerate(list(runs)[:2]):
+        rows, worst = _load_track(run["csv"])
+        xs = [r[1] for r in rows] + [r[3] for r in rows]
+        ys = [r[2] for r in rows] + [r[4] for r in rows]
+        span = max(max(xs) - min(xs), max(ys) - min(ys), 1e-6)
+        scale = min((sub_w - 60) / span, (sub_h - 60) / span)
+        ox = gap + index * (sub_w + gap) + sub_w / 2 - (min(xs) + max(xs)) / 2 * scale
+        oy = 90 + sub_h / 2 + (min(ys) + max(ys)) / 2 * scale
+
+        def to_px(x, y, ox=ox, oy=oy, scale=scale):
+            return (ox + x * scale, oy - y * scale)
+
+        truth = [to_px(r[1], r[2]) for r in rows]
+        estimate = [to_px(r[3], r[4]) for r in rows]
+        errors = [math.hypot(r[1] - r[3], r[2] - r[4]) for r in rows]
+        color = tuple(run.get("color") or (brand.hot if index == 0 else brand.accent))
+        draw = ImageDraw.Draw(base)
+        x0 = gap + index * (sub_w + gap)
+        draw.rounded_rectangle((x0, 80, x0 + sub_w, 80 + sub_h), radius=20, outline=ink(brand, 40), width=2)
+        title = text_sprite(brand, run.get("label", ""), 34, color, shadow=False)
+        composite(base, title, x0 + 10 - title.info["pad"], 22 - title.info["pad"])
+        tracks.append({"truth": truth, "estimate": estimate, "errors": errors, "worst": worst, "color": color, "x0": x0,
+                       "dot": disc(10, color, glow=1.0), "truth_dot": disc(7, brand.text, glow=0.6)})
+    error_cache: dict = {}
+
+    def label(textual: str, color) -> Image.Image:
+        key = (textual, color)
+        if key not in error_cache:
+            error_cache[key] = text_sprite(brand, textual, 36, color, shadow=False)
+        return error_cache[key]
+
+    def draw_frame(t: float) -> Image.Image:
+        canvas = base.copy()
+        p = ease_in_out_cubic(phase(t, 0.2, play))
+        for track in tracks:
+            n = len(track["truth"])
+            idx = max(1, int(p * (n - 1)))
+            trail(canvas, track["truth"][: idx + 1], tuple(brand.text), 3, 120)
+            trail(canvas, track["estimate"][: idx + 1], track["color"], 5, 230)
+            tp, ep = track["truth"][idx], track["estimate"][idx]
+            ImageDraw.Draw(canvas).line((tp, ep), fill=track["color"] + (160,), width=2)
+            composite(canvas, track["truth_dot"], tp[0] - track["truth_dot"].width / 2, tp[1] - track["truth_dot"].height / 2)
+            composite(canvas, track["dot"], ep[0] - track["dot"].width / 2, ep[1] - track["dot"].height / 2)
+            current = track["errors"][idx]
+            if p >= 0.999:
+                caption = f"макс. {_fmt_error(track['worst'])}"
+            else:
+                caption = f"ошибка {_fmt_error(current)}"
+            sprite = label(caption, track["color"])
+            composite(canvas, sprite, track["x0"] + 10 - sprite.info["pad"], height - 58 - sprite.info["pad"])
+        return canvas
+
+    return draw_frame
