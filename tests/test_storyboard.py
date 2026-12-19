@@ -160,3 +160,24 @@ def test_story_pacing_uses_final_text_and_keeps_a_limit(assets):
     old = storyboard.build(full, {"scenes": [dict(spec, quick_open=False, points=[line] * 3)]}, assets)[0]
     assert old.duration == 6.0 and old.items[2].start > 0
     assert storyboard._reading_duration(dict(spec, points=[line] * 12), 6) == 13.0
+
+
+def test_fact_cards_fit_phone_width_and_use_stagger_without_a_widget(assets):
+    portable = brand()
+    scene = {
+        "type": "story", "duration": 6.0, "quick_open": True, "fact_cards": True,
+        "chip": "СБОРКА", "title": "Подготовили новую модель корпуса", "points": [
+            "В модели появились места под гайки, которые раньше прокручивались",
+            "У креплений усилили стенки, но корпус ещё не напечатали",
+            "Старые крышки подходят по модели, на отпечатке ещё не проверили",
+        ],
+    }
+    result = storyboard.build(portable, {"scenes": [scene]}, assets)[0]
+    assert all(not isinstance(item, (motion.DrawItem, motion.VideoItem)) for item in result.items)
+    rows = result.items[-3:]
+    assert 0 < rows[0].start < rows[1].start < rows[2].start
+    assert all(item.x + item.sprite.width <= portable.width for item in rows)
+    assert rows[-1].y + rows[-1].sprite.height < portable.height - 45
+    assert motion.Video(portable, [result]).frame_at(2.0).size == (360, 640)
+    empty = storyboard.build(portable, {"scenes": [dict(scene, points=[])]}, assets)[0]
+    assert len(empty.items) == len(result.items) - 3, "не придумываем пункты, если у источника их нет"

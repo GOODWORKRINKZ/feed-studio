@@ -93,11 +93,12 @@ def _below(item: Item, gap: int) -> float:
     return item.y + item.sprite.height - item.sprite.info["pad"] + gap
 
 
-def _story_header(brand: Brand, scene: dict, color) -> List[Item]:
+def _story_header(brand: Brand, scene: dict, color, scale: float = 1.0) -> List[Item]:
     immediate = scene.get("quick_open", False)
-    plate = Item(chip(brand, scene["chip"], color), brand.margin, 200, start=0 if immediate else 0.05,
+    plate = Item(chip(brand, scene["chip"], color, size=max(10, round(34 * scale))), brand.margin, 200 * scale,
+                 start=0 if immediate else 0.05,
                  enter="none" if immediate else "slide_left", enter_dur=0.5)
-    title = _text_item(brand, scene["title"], 80, brand.text, 290, 0 if immediate else 0.2,
+    title = _text_item(brand, scene["title"], max(16, round(80 * scale)), brand.text, 290 * scale, 0 if immediate else 0.2,
                        enter="none" if immediate else None, title=True)
     return [plate, title]
 
@@ -150,6 +151,8 @@ def build_list(brand: Brand, scene: dict, assets: Path) -> List[Item]:
 
 def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     color = tuple(scene.get("color") or brand.accent)
+    if scene.get("fact_cards"):
+        return _build_fact_cards(brand, scene, color)
     items = _story_header(brand, scene, color)
     title = items[1]
     panel_y = int(title.y + title.sprite.height - title.sprite.info["pad"]) + 36
@@ -162,6 +165,9 @@ def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         factory = WIDGETS[widget["name"]]
         fn = factory(brand, brand.content_width, panel_h, **widget.get("params", {}))
         items.append(DrawItem(None, brand.margin, panel_y, start=panel_start, enter=panel_enter, enter_dur=0.6, fn=fn))
+        if scene.get("diagram_mark"):
+            badge = _media_badge(brand, scene["diagram_mark"], brand.content_width)
+            items.append(Item(badge, brand.margin + 15, panel_y + 15, start=panel_start, enter=panel_enter, enter_dur=0.6))
     elif scene.get("mascot"):
         mascot = _mascot(brand, assets, scene["mascot"], panel_y + panel_h / 2 - 105, panel_start)
         if immediate:
@@ -187,6 +193,51 @@ def build_story(brand: Brand, scene: dict, assets: Path) -> List[Item]:
                           max_width=brand.content_width - 50, x=brand.margin + 44, enter="slide_left")
         items.append(item)
         y += 58 * item.sprite.info["lines"] + 26
+    return items
+
+
+def _build_fact_cards(brand: Brand, scene: dict, color) -> List[Item]:
+    """Моушн без исходной записи: только слова сцены, без выдуманной схемы или измерения."""
+    scale = min(brand.width / 1080, brand.height / 1920)
+
+    def px(value: int) -> int:
+        return max(1, round(value * scale))
+
+    items = _story_header(brand, scene, color, scale=scale)
+    title = items[1]
+    rail_y = _below(title, px(44))
+    immediate = bool(scene.get("quick_open"))
+    rail = static(rounded_rect(brand.content_width, px(3), px(2), color + (110,)))
+    items.append(Item(rail, brand.margin, rail_y, start=0 if immediate else 0.32, enter="none" if immediate else "fade"))
+    label = _text_item(brand, "ИЗ ЛЕНТЫ", max(10, px(30)), brand.dim, rail_y + px(26), 0 if immediate else 0.35,
+                       enter="none" if immediate else "fade")
+    items.append(label)
+    points = [point for point in scene.get("points", []) if point.lstrip("~ ").strip()]
+    if not points:
+        return items
+    top = round(_below(label, px(24)))
+    padding, gap = px(37), px(22)
+    width = brand.content_width
+    room = brand.height - px(170) - top - gap * (len(points) - 1)
+    for nominal in (66, 60, 54, 48):
+        sprites = [text_sprite(brand, point.lstrip("~ "), px(nominal), brand.dim if point.startswith("~") else brand.text,
+                               max_width=width - 3 * padding, shadow=False) for point in points]
+        heights = [sprite.height + 2 * padding for sprite in sprites]
+        if sum(heights) <= room:
+            break
+    else:
+        raise StoryboardError("текст не влезает в карточки ленты: сократи пункты")
+    extra = min(px(88), max(0, (room - sum(heights)) // len(points)))
+    y = top
+    for index, (sprite, height) in enumerate(zip(sprites, heights)):
+        height += extra
+        card = rounded_rect(width, height, px(26), brand.panel + (237,), color + (104,), px(2))
+        marker = rounded_rect(px(7), px(52), px(4), color + (240,))
+        composite(card, marker, padding // 2, (height - marker.height) // 2)
+        composite(card, sprite, padding + px(12), (height - sprite.height) // 2)
+        items.append(Item(static(card), brand.margin, y, start=_point_start(scene, index), enter="fade_up",
+                          enter_dur=0.48, distance=px(28)))
+        y += height + gap
     return items
 
 

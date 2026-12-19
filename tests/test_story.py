@@ -122,12 +122,30 @@ def test_topic_matches_are_a_single_labelled_illustration_not_a_demonstration(tm
     assert evidence.NOTICE in board["caption"]
 
 
-def test_story_without_clips_falls_back_to_widget(tmp_path):
+def test_story_without_clips_uses_facts_and_can_opt_in_to_marked_diagram():
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     lines = editorial.storylines(EVENTS, prof.editorial, UNTIL)
     board = digest.story_board(prof, lines, SINCE, UNTIL, theme="paper")
-    assert board["scenes"][0]["type"] == "story" and board["scenes"][0]["widget"]["name"] == "approach_follow"
+    scene = board["scenes"][0]
+    assert scene["type"] == "story" and scene["fact_cards"]
+    assert "widget" not in scene and "numbers" not in scene
     assert board["clips"] == []
+    prof.editorial["story"]["topic_visual"] = True
+    scene = digest.story_board(prof, lines, SINCE, UNTIL)["scenes"][0]
+    assert scene["widget"]["name"] == "approach_follow" and "СХЕМА" in scene["diagram_mark"]
+
+
+def test_weekly_digest_without_media_does_not_claim_topic_example_numbers():
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    events = [ev("feat(sim): изменился свет в виртуальном коридоре")]
+    lines = editorial.storylines(events, prof.editorial, UNTIL)
+    board = digest.weekly_board(prof, lines, [], SINCE, UNTIL)
+    scene = next(scene for scene in board["scenes"] if scene["type"] == "story")
+    assert scene["fact_cards"] and "widget" not in scene and "numbers" not in scene
+    prof.editorial["digest"]["topic_visual"] = True
+    board = digest.weekly_board(prof, lines, [], SINCE, UNTIL)
+    scene = next(scene for scene in board["scenes"] if scene["type"] == "story")
+    assert scene["widget"]["name"] == "ceiling_markers" and "НЕ ДАННЫЕ ПРОГОНА" in scene["diagram_mark"]
 
 
 def test_ledger_moves_story_to_next_topic(tmp_path):

@@ -133,8 +133,7 @@ def weekly_board(
     media_root: Optional[Path] = None,
     used_clips: Sequence[str] = (),
 ) -> Dict:
-    """Дайджест недели: титр, список, по сцене на сюжет, цифры прогонов, финал. Есть клип по теме сюжета
-    в медиатеке (privacy ok, не показан недавно) — сцена сюжета на настоящем видео, иначе схема, фото или график."""
+    """Дайджест: титр, список, сцены с клипами, фото или карточками ленты, цифры прогонов и финал."""
     digest = profile.editorial.get("digest", {})
     story_cfg = profile.editorial.get("story", {})
     used: List[str] = []
@@ -179,8 +178,10 @@ def weekly_board(
             used.append(first.id)
         elif photos:
             scene["photo"] = {"path": photos[0]}
+        elif not digest.get("topic_visual"):
+            scene["fact_cards"] = True
         elif line.topic.widget:
-            scene["widget"] = {"name": line.topic.widget}
+            scene.update({"widget": {"name": line.topic.widget}, "diagram_mark": "СХЕМА · НЕ ДАННЫЕ ПРОГОНА"})
         elif line.topic.mascot:
             scene["mascot"] = _mascot_spec(line.topic.mascot)
         elif len([v for _, v in bars(line.per_day(days(since, until)), days(since, until)) if v]) < 3:
@@ -237,13 +238,15 @@ def caption(profile, picked: Sequence[Storyline], runs: Sequence[Event], period:
     return "\n".join(lines)
 
 
-def _visual_for(line: Storyline, since: datetime, until: datetime, digest: dict) -> Dict:
-    """Картинка сюжета без клипа: фото темы, виджет, маскот, большая цифра или столбики — как в дайджесте."""
+def _visual_for(line: Storyline, since: datetime, until: datetime, digest: dict, topic_visual: bool) -> Dict:
+    """Без фото не выдаём общий виджет темы за иллюстрацию конкретного изменения."""
     photos = [m for m in line.media if Path(m).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
     if photos:
         return {"photo": {"path": photos[0]}}
+    if not topic_visual:
+        return {"fact_cards": True}
     if line.topic.widget:
-        return {"widget": {"name": line.topic.widget}}
+        return {"widget": {"name": line.topic.widget}, "diagram_mark": "СХЕМА · НЕ ДАННЫЕ ПРОГОНА"}
     if line.topic.mascot:
         return {"mascot": _mascot_spec(line.topic.mascot)}
     day_keys = days(since, until)
@@ -295,7 +298,7 @@ def story_board(
         hook["duration"] = round(max(6.0, min(8.5, first.len)), 2)
         used.append(first.id)
     else:
-        hook.update(_visual_for(line, since, until, digest))
+        hook.update(_visual_for(line, since, until, digest, story_cfg.get("topic_visual", False)))
     if color:
         hook["color"] = color
     scenes.append(hook)
