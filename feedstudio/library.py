@@ -35,6 +35,7 @@ class Clip:
     title: str = ""
     event_ids: List[str] = field(default_factory=list)  # точная привязка к событию, не тема
     location: str = ""  # hil — только при явной отметке автора записи
+    date_basis: str = ""  # received — дата загрузки, а не съёмки
 
     @property
     def day(self) -> date:
@@ -49,7 +50,8 @@ class Clip:
         return {
             "path": str((Path(root) / self.file).resolve()), "start": self.start, "len": self.len,
             "reference": {"kind": "linked" if linked else "illustration", "date": self.date,
-                          "event_ids": linked, "location": self.location},
+                          "event_ids": linked, "location": self.location,
+                          **({"date_basis": self.date_basis} if self.date_basis else {})},
         }
 
 
@@ -236,6 +238,18 @@ def _slug(path: Path) -> str:
     return slug[:40].strip("-") or "clip"
 
 
+def _clip_details(path: Path) -> dict:
+    """Необязательная подпись конкретного файла; сведения о приёме не заменяют дату съёмки."""
+    sidecar = path.with_name(path.name + ".clip.json")
+    try:
+        if sidecar.is_symlink() or sidecar.stat().st_size > 8192:
+            return {}
+        raw = json.loads(sidecar.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
 def scan(root: Path, folders: Sequence[str], topics: Sequence = (), caption: str = "", known: Sequence[Clip] = (),
          length: float = 6.0, count: int = 3, cuts=None, probe=None) -> List[dict]:
     """Новые видео в папках медиатеки -> клипы `privacy: check` в `<медиатека>/library.json`.
@@ -260,7 +274,18 @@ def scan(root: Path, folders: Sequence[str], topics: Sequence = (), caption: str
             duration, meta_date = probe(path)
             if duration <= 0:
                 continue
-            title = (caption or "").strip().splitlines()[0][:80] if caption and caption.strip() else ""
+            details = _clip_details(path)
+            submitted = details.get("caption")
+            item_caption = (" ".join(submitted.split())[:320] if isinstance(submitted, str) else "") or caption
+            title = " ".join(item_caption.split())[:80]
+            received = details.get("date_basis") == "received" or re.fullmatch(r"telegram-\d+", path.stem)
+            if received:
+                try:
+                    day = date.fromisoformat(details.get("received_on", "")).isoformat()
+                except (TypeError, ValueError):
+                    day = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).date().isoformat()
+            else:
+                day = shot_date(path, meta_date)
             spans = chapter_windows(chapters(path), length=length)
             if not spans:
                 spans = [(start, span, title) for start, span in
@@ -271,9 +296,10 @@ def scan(root: Path, folders: Sequence[str], topics: Sequence = (), caption: str
                 while clip_id in taken_ids:
                     clip_id += "x"
                 taken_ids.add(clip_id)
-                video_clips.append({"id": clip_id, "file": rel, "start": start, "len": span, "date": shot_date(path, meta_date),
-                                    "privacy": "check", "topics": topics_for(f"{caption} {clip_title} {path.stem}", topics),
-                                    "title": clip_title[:80] or title})
+                video_clips.append({"id": clip_id, "file": rel, "start": start, "len": span, "date": day,
+                                    "privacy": "check", "topics": topics_for(f"{item_caption} {clip_title} {path.stem}", topics),
+                                    "title": clip_title[:80] or title,
+                                    **({"date_basis": "received"} if received else {})})
             # глава без своих слов — о том же, что и вся запись: темы записи целиком (иначе клип не попадёт ни в один сюжет)
             shared = list(dict.fromkeys(topic for clip in video_clips for topic in clip["topics"]))
             for clip in video_clips:

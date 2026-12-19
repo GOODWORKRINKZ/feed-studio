@@ -33,6 +33,8 @@ def clip_mark(video: dict) -> str:
         day = date.fromisoformat(ref.get("date", "")).strftime("%d.%m")
     except (TypeError, ValueError):
         day = ""
+    if day and ref.get("date_basis") == "received":
+        day = f"ЗАГРУЖЕНО {day}"
     suffix = "СИМУЛЯТОР" if ref.get("location") == "hil" else ""
     return " · ".join(part for part in (label, day, suffix) if part)
 

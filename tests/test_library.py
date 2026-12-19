@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from feedstudio import editorial, library, profile
+from feedstudio import editorial, evidence, library, profile
 
 ROOT = Path(__file__).resolve().parent.parent
 UNTIL = datetime(2026, 12, 22, 7, 0, tzinfo=timezone.utc)
@@ -61,6 +61,26 @@ def test_local_clip_overrides_profile_clip_with_the_same_id(tmp_path):
                                                                   "title": "после"}]}), encoding="utf-8")
     clips = library.load_all(profile_lib, tmp_path)
     assert [(clip.id, clip.privacy, clip.title) for clip in clips] == [("a", "ok", "после")]
+
+
+def test_upload_sidecar_only_applies_to_its_video_and_labels_receipt_date(tmp_path):
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    video = incoming / "telegram-72.mp4"
+    video.write_bytes(b"x")
+    video.with_name(video.name + ".clip.json").write_text(json.dumps({
+        "date_basis": "received", "received_on": "2026-12-19", "caption": "Маршрут по этажу",
+    }, ensure_ascii=False), encoding="utf-8")
+    (incoming / "quest-20261217.mp4").write_bytes(b"x")
+    found = library.scan(tmp_path, ["incoming"], topics=robbox_topics(),
+                         probe=lambda path: (6.0, "2026-12-03"), cuts=lambda path: [])
+    originals = {item["file"]: item for item in found}
+    uploaded = originals["incoming/telegram-72.mp4"]
+    local = originals["incoming/quest-20261217.mp4"]
+    assert uploaded["date"] == "2026-12-19" and uploaded["title"] == "Маршрут по этажу"
+    assert uploaded["privacy"] == "check" and uploaded["topics"] == ["nav"]
+    assert local["date"] == "2026-12-17" and not local["title"] and not local.get("date_basis")
+    assert evidence.clip_mark(library.Clip(**uploaded).video_spec(tmp_path)) == "ИЛЛЮСТРАЦИЯ · ЗАГРУЖЕНО 19.12"
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="нет ffmpeg")
