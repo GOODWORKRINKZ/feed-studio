@@ -1,0 +1,278 @@
+{
+ "comment": "Медиатека канала: клипы с темами, датой и пометкой приватности. Пути — от корня медиатеки (--media). privacy: ok — проверено человеком (нет лиц и имён людей мастерской, звук не берётся); check — ждёт проверки, в посты не идёт. Окна клипов выставлены внутри глав исходника по ленте субтитров (шаг 0,5–1 с), с запасом 0,2–0,5 с.",
+ "items": [
+  {
+   "id": "bridge-overview",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 8.5,
+   "len": 6.3,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "bridge"
+   ],
+   "title": "Капитанский мостик в шлеме Quest: экран-стена с камерой робота, крылья ТАРС, пульт"
+  },
+  {
+   "id": "bridge-corridor",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 22.5,
+   "len": 6.2,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "bridge",
+    "nav"
+   ],
+   "title": "Едем по коридору: камера робота на экране мостика, таблички мест по месту в кадре"
+  },
+  {
+   "id": "bridge-ceiling",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 30.5,
+   "len": 6.2,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "sim",
+    "nav"
+   ],
+   "title": "Взгляд вверх: потолочная камера, метки AprilTag на потолке"
+  },
+  {
+   "id": "bridge-cafe",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 42.0,
+   "len": 6.5,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "nav",
+    "bridge"
+   ],
+   "title": "Доехали до кафе: путь Nav2 светится на полу, план этажа — под ногами"
+  },
+  {
+   "id": "bridge-people",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 53.5,
+   "len": 7.0,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "faces",
+    "sim"
+   ],
+   "title": "На этаже — люди: живой мир для проверки зрения и диалога (актёры симулятора)"
+  },
+  {
+   "id": "bridge-plan",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 63.5,
+   "len": 6.5,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "bridge",
+    "nav"
+   ],
+   "title": "План этажа на мостике: ткнул лучом в кабинет — робот едет сам, в углу его камера"
+  },
+  {
+   "id": "bridge-tars",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 77.3,
+   "len": 6.0,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "bridge",
+    "voice"
+   ],
+   "title": "ТАРС: графики и состояние робота по голосовому запросу"
+  },
+  {
+   "id": "bridge-library",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 92.0,
+   "len": 6.5,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "nav",
+    "bridge"
+   ],
+   "title": "Библиотека: приехали — видно и в камере, и на плане"
+  },
+  {
+   "id": "bridge-guest",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 101.0,
+   "len": 5.5,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "faces",
+    "dialog",
+    "sim"
+   ],
+   "title": "Ещё гость: этаж заселён, проверяем зрение и диалог (актёр симулятора)"
+  },
+  {
+   "id": "bridge-floormap",
+   "file": "quest/robbox_bridge_hil_newyear_2026-12-15_2min.mp4",
+   "start": 109.0,
+   "len": 4.5,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "nav",
+    "bridge"
+   ],
+   "title": "Под ногами — карта: стены, путь и препятствия вокруг робота"
+  },
+  {
+   "id": "ny-command",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 9.0,
+   "len": 7.3,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "dialog",
+    "bridge",
+    "nav"
+   ],
+   "title": "Голосом из шлема: «Робот, езжай в деканат и поздравь там всех с Новым годом»"
+  },
+  {
+   "id": "ny-nav2",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 17.6,
+   "len": 4.8,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "nav"
+   ],
+   "title": "Nav2 ведёт робота сам (ускорено в 8 раз)"
+  },
+  {
+   "id": "ny-ceiling",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 23.2,
+   "len": 3.2,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "sim",
+    "nav"
+   ],
+   "title": "Потолочная камера видит метку AprilTag на потолке (52 метки) — для точной позы по потолку"
+  },
+  {
+   "id": "ny-dekanat",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 32.5,
+   "len": 7.5,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "dialog",
+    "voice"
+   ],
+   "title": "Деканат: «Добрый вечер! Поздравляю всех с Новым годом: удачи, здоровья и хороших оценок!»"
+  },
+  {
+   "id": "ny-tars-cpu",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 70.2,
+   "len": 6.0,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "bridge",
+    "voice"
+   ],
+   "title": "«ТАРС, покажи дрейф CPU» — графики на мостике по голосу"
+  },
+  {
+   "id": "ny-kafedra",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 88.2,
+   "len": 6.0,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "dialog",
+    "voice"
+   ],
+   "title": "Кафедра, с китайским Новым годом: «Синь нянь куай ле!»"
+  },
+  {
+   "id": "ny-aud207",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 96.2,
+   "len": 5.1,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "dialog",
+    "voice"
+   ],
+   "title": "Аудитория 207: «Трополо! Трополо! Трополо!»"
+  },
+  {
+   "id": "ny-alligator",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 102.3,
+   "len": 4.2,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "faces",
+    "dialog",
+    "sim"
+   ],
+   "title": "«Ай, аллигатор! Я так и знал, что тут кто-то есть!» — робот замечает гостя в аудитории"
+  },
+  {
+   "id": "ny-rap",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 107.2,
+   "len": 8.0,
+   "date": "2026-12-15",
+   "privacy": "ok",
+   "topics": [
+    "voice",
+    "dialog"
+   ],
+   "title": "Аудитория 204, рэп под битбокс: «РОББОКС на колёсах зажигает на лету»"
+  },
+  {
+   "id": "ny-dinner",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 42.0,
+   "len": 24.0,
+   "date": "2026-12-15",
+   "privacy": "check",
+   "topics": [
+    "dialog"
+   ],
+   "title": "Столовая: в реплике робота — имя человека; не брать без решения владельца"
+  },
+  {
+   "id": "ny-mario",
+   "file": "quest/robbox_hil_newyear_20261215.mp4",
+   "start": 77.0,
+   "len": 11.0,
+   "date": "2026-12-15",
+   "privacy": "check",
+   "topics": [
+    "sim",
+    "dialog"
+   ],
+   "title": "Санузел, сантехник, похожий на Марио: ждёт решения владельца"
+  }
+ ]
+}

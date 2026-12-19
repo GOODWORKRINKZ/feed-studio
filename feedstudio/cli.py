@@ -19,7 +19,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import digest, editorial, motion, profile, sources, storyboard, themes, writer
+from . import digest, editorial, ledger, library, motion, profile, sources, storyboard, themes, writer
 from .events import Event, parse_time
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -141,12 +141,7 @@ def cmd_digest(args) -> int:
     prof = profile.load_profile(args.profile)
     since = parse_time(args.since)
     until = parse_time(args.until)
-    if args.events and Path(args.events).exists():
-        events = [Event.from_json(json.loads(line)) for line in Path(args.events).read_text(encoding="utf-8").splitlines() if line.strip()]
-    else:
-        events = sources.collect(prof.sources, since, until, prof.root)
-        if args.events:
-            Path(args.events).write_text("".join(json.dumps(e.to_json(), ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+    events = _events(prof, args, since, until)
     runs = [event for event in events if event.kind == "run"]
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until)
     board = digest.weekly_board(prof, lines, runs, since, until, top=args.top, theme=args.theme)
@@ -159,6 +154,87 @@ def cmd_digest(args) -> int:
         mark = "*" if any(s.get("chip") == line.topic.chip for s in board["scenes"]) else " "
         print(f" {mark} {line.score:5.2f} {line.topic.id:8s} новинок {line.features:3d} правок {line.fixes:3d} | {(line.highlights or [''])[0][:90]}")
     print("раскадровка:", args.out)
+    return 0
+
+
+def _events(prof, args, since, until):
+    if args.events and Path(args.events).exists():
+        return [Event.from_json(json.loads(line)) for line in Path(args.events).read_text(encoding="utf-8").splitlines() if line.strip()]
+    events = sources.collect(prof.sources, since, until, prof.root)
+    if args.events:
+        Path(args.events).write_text("".join(json.dumps(e.to_json(), ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+    return events
+
+
+def cmd_story(args) -> int:
+    """Сюжетный пост: сильнейший сюжет с учётом показанного (журнал), клипы из медиатеки, текст модели под проверкой."""
+    prof = profile.load_profile(args.profile)
+    since = parse_time(args.since)
+    until = parse_time(args.until)
+    events = _events(prof, args, since, until)
+    entries = ledger.load(args.ledger) if args.ledger else []
+    covered = ledger.covered(entries, until)
+    lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until, covered=covered)
+    lib_path = prof.root / "media" / "library.json"
+    clips = library.load(lib_path) if (args.media and lib_path.exists()) else []
+    board = digest.story_board(prof, lines, since, until, clips=clips, media_root=Path(args.media) if args.media else None,
+                               used_clips=ledger.used_clips(entries, until), theme=args.theme)
+    if args.write:
+        board, report = writer.rewrite(prof, board)
+        print("писатель:", json.dumps(report, ensure_ascii=False))
+    Path(args.out).write_text(json.dumps(board, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"событий: {len(events)}, показано за неделю: {covered or 'ничего'}")
+    for line in lines[:5]:
+        mark = "*" if board["topics"] == [line.topic.id] else " "
+        print(f" {mark} {line.score:5.2f} {line.topic.id:8s} | {(line.highlights or [''])[0][:90]}")
+    print(f"сюжет: {board['topics'][0]}, клипы: {board['clips'] or 'нет'}, тема ролика: {board['theme']}")
+    print("раскадровка:", args.out)
+    return 0
+
+
+def cmd_ledger(args) -> int:
+    board = json.loads(Path(args.board).read_text(encoding="utf-8"))
+    entry = ledger.add(args.ledger, board, args.kind or board.get("kind", "story"))
+    print("в журнале:", json.dumps(entry, ensure_ascii=False))
+    return 0
+
+
+def cmd_library_check(args) -> int:
+    """Контрольный лист медиатеки для человека: первый и последний кадр каждого клипа (низ кадра — там субтитры).
+
+    Клип не должен заходить в соседнюю главу исходника: подпись в начале и в конце — одна и та же.
+    """
+    from PIL import Image, ImageDraw
+
+    prof = profile.load_profile(args.profile)
+    clips = library.load(prof.root / "media" / "library.json")
+    rows = []
+    tmp = Path(tempfile.mkdtemp(prefix="fs_libcheck_"))
+    for clip in clips:
+        if clip.privacy != "ok" and not args.all:
+            continue
+        pair = []
+        for index, moment in enumerate((clip.start + 0.2, clip.start + clip.len - 0.2)):
+            out = tmp / f"{clip.id}_{index}.jpg"
+            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{moment:.2f}",
+                            "-i", str(Path(args.media) / clip.file), "-frames:v", "1",
+                            "-vf", "crop=iw:ih*0.24:0:ih*0.72,scale=380:-2", str(out)], check=True, stdin=subprocess.DEVNULL)
+            pair.append(Image.open(out).convert("RGB"))
+        rows.append((clip, pair))
+    if not rows:
+        print("в медиатеке нет клипов для проверки")
+        return 1
+    height = rows[0][1][0].height
+    sheet = Image.new("RGB", (190 + 2 * 385, (height + 4) * len(rows)), (25, 25, 25))
+    draw = ImageDraw.Draw(sheet)
+    for row, (clip, pair) in enumerate(rows):
+        y = row * (height + 4)
+        draw.text((4, y + height // 2 - 12), f"{clip.id}\n{clip.privacy} {clip.start:.1f}+{clip.len:.1f}", fill=(255, 255, 0))
+        sheet.paste(pair[0], (190, y))
+        sheet.paste(pair[1], (190 + 385, y))
+    sheet.save(args.out)
+    shutil.rmtree(tmp, ignore_errors=True)
+    print(f"контрольный лист: {args.out} — {len(rows)} клипов")
     return 0
 
 
@@ -191,8 +267,29 @@ def main(argv=None) -> int:
     d.add_argument("--top", type=int, default=3)
     d.add_argument("--theme", default="")
     d.add_argument("--write", action="store_true", help="тексты переписывает модель из профиля (writer), код проверяет")
+    s = sub.add_parser("story", help="лента -> сильнейший непоказанный сюжет -> раскадровка сюжетного поста")
+    s.add_argument("--profile", type=Path, required=True)
+    s.add_argument("--since", required=True)
+    s.add_argument("--until", required=True)
+    s.add_argument("--out", type=Path, required=True)
+    s.add_argument("--events", type=Path)
+    s.add_argument("--media", type=Path, help="корень медиатеки (файлы клипов из profiles/<канал>/media/library.json)")
+    s.add_argument("--ledger", type=Path, help="журнал показанного: темы и клипы, которые уже уходили")
+    s.add_argument("--theme", default="")
+    s.add_argument("--write", action="store_true")
+    g = sub.add_parser("ledger", help="отметить доставленную раскадровку в журнале показанного")
+    g.add_argument("action", choices=["add"])
+    g.add_argument("board", type=Path)
+    g.add_argument("--ledger", type=Path, required=True)
+    g.add_argument("--kind", choices=["story", "digest"], default="")
+    lc = sub.add_parser("library-check", help="контрольный лист медиатеки: начало и конец каждого клипа")
+    lc.add_argument("--profile", type=Path, required=True)
+    lc.add_argument("--media", type=Path, required=True)
+    lc.add_argument("--out", type=Path, required=True)
+    lc.add_argument("--all", action="store_true", help="и клипы, ждущие проверки (privacy: check)")
     args = parser.parse_args(argv)
-    return {"render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest}[args.command](args)
+    commands = {"library-check": cmd_library_check, "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story, "ledger": cmd_ledger}
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":

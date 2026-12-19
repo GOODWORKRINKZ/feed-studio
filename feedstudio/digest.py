@@ -9,6 +9,7 @@ from __future__ import annotations
 import html
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
+import json
 from typing import Dict, List, Optional, Sequence
 
 from . import checks, themes
@@ -151,7 +152,7 @@ def weekly_board(
     scenes.append({"type": "outro", "duration": 3.0, "title": digest.get("outro_title", profile.title),
                    "subtitle": digest.get("outro_subtitle", ""),
                    **({"mascot": _mascot_spec(digest["mascot_outro"])} if digest.get("mascot_outro") else {})})
-    return {"id": board_id, "channel": profile.id, "theme": chosen,
+    return {"id": board_id, "kind": "digest", "channel": profile.id, "theme": chosen, "topics": [line.topic.id for line in picked],
             "period": {"from": since.isoformat(), "to": until.isoformat()}, "scenes": scenes,
             "caption": caption(profile, picked, runs, period, rules)}
 
@@ -174,3 +175,101 @@ def caption(profile, picked: Sequence[Storyline], runs: Sequence[Event], period:
     if tags:
         lines += ["", " ".join(tags)]
     return "\n".join(lines)
+
+
+def _visual_for(line: Storyline, since: datetime, until: datetime, digest: dict) -> Dict:
+    """Картинка сюжета без клипа: фото темы, виджет, маскот, большая цифра или столбики — как в дайджесте."""
+    photos = [m for m in line.media if Path(m).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+    if photos:
+        return {"photo": {"path": photos[0]}}
+    if line.topic.widget:
+        return {"widget": {"name": line.topic.widget}}
+    if line.topic.mascot:
+        return {"mascot": _mascot_spec(line.topic.mascot)}
+    day_keys = days(since, until)
+    rows = bars(line.per_day(day_keys), day_keys)
+    if len([v for _, v in rows if v]) < 3:
+        count = len([e for e in line.events if e.kind not in ("photo", "video")])
+        return {"widget": {"name": "big_number", "params": {"value": count, "caption": _plural(count, "изменение", "изменения", "изменений") + " по теме"}},
+                "numbers": [{"value": count, "source": ", ".join(line.sources[:3]) or line.topic.id}]}
+    return {"widget": {"name": "day_bars", "params": {"data": rows, "caption": digest.get("pulse_caption", "изменений по дням")}},
+            "numbers": [{"value": sum(v for _, v in rows), "source": ", ".join(line.sources[:3])}]}
+
+
+def story_board(
+    profile,
+    lines: Sequence[Storyline],
+    since: datetime,
+    until: datetime,
+    clips: Sequence = (),
+    media_root: Optional[Path] = None,
+    used_clips: Sequence[str] = (),
+    theme: str = "",
+) -> Dict:
+    """Сюжетный пост (вт/чт): один сюжет недели вглубь. Хук — клип по теме или схема, деталь — ещё клипы
+    или график активности. Сюжет — сильнейший с учётом показанного (штраф задаёт вызывающий через covered)."""
+    from . import library
+
+    digest = profile.editorial.get("digest", {})
+    story_cfg = profile.editorial.get("story", {})
+    rules = checks.compile_rules(profile.editorial.get("forbidden_patterns", []))
+    candidates = [line for line in lines if checks.clean_list(line.highlights, rules)]
+    if not candidates:
+        raise ValueError("в ленте нет сюжета с находками — сюжетного поста не будет")
+    line = candidates[0]
+    phrases = checks.clean_list(line.highlights, rules)
+    board_id = f"{profile.id}-story-{until:%Y-%m-%d}"
+    allowed = profile.editorial.get("themes") or None
+    chosen = theme or profile.editorial.get("theme") or themes.pick(board_id, allowed)
+    topic_clips = library.usable(clips, line.topic.id, since, until, used_clips, root=media_root) if clips and media_root else []
+    color = list(line.topic.color) if line.topic.color else None
+    scenes: List[Dict] = []
+    hook = {"type": "story", "duration": 6.0, "chip": line.topic.chip, "title": _shorten(phrases[0], 64),
+            "points": [_shorten(p, 70) for p in phrases[1:3]], "sources": line.sources[:4]}
+    used: List[str] = []
+    if topic_clips:
+        first = topic_clips[0]
+        hook.update({"type": "clip", "duration": round(max(6.0, min(8.5, first.len)), 2), "video": first.video_spec(media_root),
+                     "clip_titles": [first.title], "where": story_cfg.get("where", "")})
+        used.append(first.id)
+    else:
+        hook.update(_visual_for(line, since, until, digest))
+    if color:
+        hook["color"] = color
+    scenes.append(hook)
+    rest = topic_clips[1:3]
+    if rest:
+        detail = {"type": "clip", "duration": round(max(6.0, min(8.5, max(c.len for c in rest))), 2),
+                  "chip": story_cfg.get("clips_chip", "КАК ЭТО ВЫГЛЯДИТ"), "title": _shorten(rest[0].title, 64),
+                  "video": [c.video_spec(media_root) for c in rest] if len(rest) == 2 else rest[0].video_spec(media_root),
+                  "points": [] if len(rest) == 2 else [_shorten(p, 70) for p in phrases[3:5]],
+                  "clip_titles": [c.title for c in rest], "where": story_cfg.get("where", "")}
+        if color:
+            detail["color"] = color
+        if len(rest) == 1 and len(detail["points"]) < 2:
+            detail["points"] = []
+        scenes.append(detail)
+        used += [c.id for c in rest]
+    else:
+        day_keys = days(since, until)
+        rows = bars(line.per_day(day_keys), day_keys)
+        if len([v for _, v in rows if v]) >= 3 and "day_bars" not in json.dumps(hook, ensure_ascii=False):
+            total = sum(v for _, v in rows)
+            scenes.append({"type": "stat", "duration": 4.4, "chip": digest.get("runs_chip", "ЦИФРЫ"),
+                           "title": story_cfg.get("activity_title", "изменений по теме за неделю"),
+                           "numbers": [{"value": total, "source": ", ".join(line.sources[:3])}],
+                           "widget": {"name": "day_bars", "params": {"data": rows}},
+                           "caption": story_cfg.get("activity_caption", "по дням"), **({"color": color} if color else {})})
+    scenes.append({"type": "outro", "duration": 3.0, "title": digest.get("outro_title", profile.title),
+                   "subtitle": digest.get("outro_subtitle", ""),
+                   **({"mascot": _mascot_spec(digest["mascot_outro"])} if digest.get("mascot_outro") else {})})
+    tags = list(dict.fromkeys(story_cfg.get("tags", digest.get("tags", [])) + list(getattr(line.topic, "tags", []))))[:4]
+    body = [f"<b>{html.escape(_shorten(phrases[0], 110))}</b>", ""]
+    body += [html.escape(_shorten(p, 140)).rstrip(".") + "." for p in phrases[1:3]]
+    if used and story_cfg.get("where"):
+        body += ["", f"<blockquote expandable>{html.escape(story_cfg['where'])}</blockquote>"]
+    if tags:
+        body += ["", " ".join(tags)]
+    return {"id": board_id, "kind": "story", "channel": profile.id, "theme": chosen,
+            "period": {"from": since.isoformat(), "to": until.isoformat()}, "topics": [line.topic.id], "clips": used,
+            "scenes": scenes, "caption": "\n".join(body)}

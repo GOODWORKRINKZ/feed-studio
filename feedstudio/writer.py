@@ -44,12 +44,27 @@ def call_chat(prompt: str, config: dict) -> str:
     return content
 
 
+STORY_TYPES = ("story", "clip")
+
+
+def _stories(board: dict) -> List[dict]:
+    return [scene for scene in board["scenes"] if scene["type"] in STORY_TYPES]
+
+
+def _points_range(scene: dict) -> Tuple[int, int]:
+    """Сколько пунктов ждём от модели: как в тексте кода — 2–3, а у сцены без пунктов (два клипа) — ни одного."""
+    return (2, 3) if scene.get("points") else (0, 0)
+
+
 def _facts(board: dict) -> List[dict]:
     facts = []
-    for scene in board["scenes"]:
-        if scene["type"] == "story":
-            facts.append({"рубрика": scene["chip"], "находки": [scene["title"]] + scene.get("points", []),
-                          "источники": scene.get("sources", [])})
+    for scene in _stories(board):
+        fact = {"рубрика": scene["chip"], "находки": [scene["title"]] + scene.get("points", []), "источники": scene.get("sources", [])}
+        if scene.get("clip_titles"):
+            fact["кадры"] = scene["clip_titles"]
+        if scene.get("where"):
+            fact["где снято"] = scene["where"]
+        facts.append(fact)
     return facts
 
 
@@ -58,13 +73,15 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
     facts = _facts(board)
     n = len(facts)
     allowed_numbers = sorted(_allowed_numbers(board), key=int)
-    numbered = [{"сюжет": i + 1, **fact} for i, fact in enumerate(facts)]
+    numbered = [{"сцена": i + 1, **fact} for i, fact in enumerate(facts)]
+    stories = _stories(board)
+    has_list = any(scene["type"] == "list" for scene in board["scenes"])
     skeleton = {
-        "list": [f"<сюжет {i + 1}: короткая строка, ≤ {ASK['list']} знаков>" for i in range(n)],
-        "stories": [{"title": f"<сюжет {i + 1}: заголовок сцены, ≤ {ASK['title']} знаков>",
-                     "points": [f"<пункт, ≤ {ASK['point']} знаков>", f"<пункт, ≤ {ASK['point']} знаков>"]} for i in range(n)],
+        **({"list": [f"<сюжет {i + 1}: короткая строка, ≤ {ASK['list']} знаков>" for i in range(n)]} if has_list else {}),
+        "stories": [{"title": f"<сцена {i + 1}: заголовок, ≤ {ASK['title']} знаков>",
+                     "points": [f"<пункт, ≤ {ASK['point']} знаков>"] * _points_range(scene)[0]} for i, scene in enumerate(stories)],
         "caption": {"headline": f"<заголовок поста, ≤ {ASK['headline']} знаков>",
-                    "lines": [f"<сюжет {i + 1}: одна фраза для поста, ≤ {ASK['line']} знаков>" for i in range(n)],
+                    "lines": [f"<сцена {i + 1}: одна фраза для поста, ≤ {ASK['line']} знаков>" for i in range(n)],
                     "details": f"<2–3 предложения подробностей, ≤ {ASK['details']} знаков>"},
     }
     lines = [
@@ -77,11 +94,12 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
         "честно скажи, что это пока на стенде или в симуляторе.",
         "",
         *([f"Словарик проекта (так понимай слова в фактах, читателю их не пересказывай буквально): {json.dumps(editorial['glossary'], ensure_ascii=False)}", ""] if editorial.get("glossary") else []),
-        f"Сюжетов ровно {n}. Факты по ним, в этом порядке:",
+        f"Сцен ровно {n}. Факты по ним, в этом порядке:",
         json.dumps(numbered, ensure_ascii=False, indent=1),
         "",
-        f"Верни строго JSON по этому скелету: в `list`, `stories` и `caption.lines` — ровно по {n} элемента(ов),",
-        "i-й элемент — про i-й сюжет; в `points` у каждого сюжета — 2 или 3 пункта. Без пояснений вокруг JSON.",
+        f"Верни строго JSON по этому скелету: в `stories` и `caption.lines`{' и `list`' if has_list else ''} — ровно по {n}",
+        "элемента(ов), i-й элемент — про i-ю сцену; в `points` — 2 или 3 пункта, а где в скелете пунктов нет — пустой список.",
+        "Кадры клипов сняты там, где сказано в «где снято»: не выдавай стенд и симулятор за живого робота. Без пояснений вокруг JSON.",
         json.dumps(skeleton, ensure_ascii=False, indent=1),
     ]
     if problems:
@@ -102,7 +120,9 @@ def _allowed_numbers(board: dict) -> set:
     for scene in board["scenes"]:
         for number in scene.get("numbers", []):
             allowed.add(str(int(number["value"])))
-        for text in [scene.get("title", ""), scene.get("kicker", "")] + list(scene.get("points", [])):
+        texts = [scene.get("title", ""), scene.get("kicker", ""), scene.get("where", "")]
+        texts += list(scene.get("points", [])) + list(scene.get("clip_titles", []))
+        for text in texts:
             allowed.update(_NUMBER.findall(str(text)))
     return allowed
 
@@ -118,7 +138,8 @@ def validate(result: dict, board: dict, profile) -> List[str]:
     rules = checks.compile_rules(profile.editorial.get("forbidden_patterns", []))
     allowed_latin = {w.lower() for w in profile.editorial.get("allowed_latin", [])}
     allowed_numbers = _allowed_numbers(board)
-    stories = [s for s in board["scenes"] if s["type"] == "story"]
+    stories = _stories(board)
+    has_list = any(scene["type"] == "list" for scene in board["scenes"])
     found: List[str] = []
 
     def check(text, limit, where):
@@ -136,7 +157,7 @@ def validate(result: dict, board: dict, profile) -> List[str]:
             if number not in allowed_numbers:
                 found.append(f"{where}: число {number} не из фактов")
 
-    if len(result.get("list", [])) != len(stories):
+    if has_list and len(result.get("list", [])) != len(stories):
         found.append(f"list: нужно {len(stories)} строк, а их {len(result.get('list', []))}")
     if len(result.get("stories", [])) != len(stories):
         found.append(f"stories: нужно {len(stories)}, а их {len(result.get('stories', []))}")
@@ -145,8 +166,9 @@ def validate(result: dict, board: dict, profile) -> List[str]:
     for i, story in enumerate(result.get("stories", [])):
         check(story.get("title"), LIMITS["title"], f"stories[{i}].title")
         points = story.get("points") or []
-        if not 2 <= len(points) <= 3:
-            found.append(f"stories[{i}].points: нужно 2–3")
+        low, high = _points_range(stories[i]) if i < len(stories) else (2, 3)
+        if not low <= len(points) <= high:
+            found.append(f"stories[{i}].points: нужно {low}–{high}" if high else f"stories[{i}].points: здесь пунктов не нужно")
         for j, point in enumerate(points):
             check(point, LIMITS["point"], f"stories[{i}].points[{j}]")
     caption = result.get("caption") or {}
@@ -162,9 +184,9 @@ def validate(result: dict, board: dict, profile) -> List[str]:
 def apply(board: dict, result: dict, profile) -> dict:
     """Новые тексты в раскадровку; подпись собирает код (разметка, теги, порядок)."""
     out = copy.deepcopy(board)
-    stories = [s for s in out["scenes"] if s["type"] == "story"]
+    stories = _stories(out)
     for scene in out["scenes"]:
-        if scene["type"] == "list":
+        if scene["type"] == "list" and result.get("list"):
             scene["points"] = list(result["list"])
     for scene, story in zip(stories, result["stories"]):
         scene["title"] = story["title"]
