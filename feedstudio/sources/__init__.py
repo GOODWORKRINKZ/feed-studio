@@ -4,14 +4,26 @@ from __future__ import annotations
 
 from datetime import datetime
 from pathlib import Path
-from typing import List
+from typing import Iterable, List
 
 from ..events import Event
+
+
+def in_window(events: Iterable[Event], since: datetime, until: datetime) -> List[Event]:
+    """Отбираем по времени до удаления дублей: запись снаружи не скрывает запись внутри окна."""
+    if since > until:
+        raise ValueError("начало окна позже конца")
+    unique = {}
+    for event in sorted((item for item in events if since <= item.at <= until), key=lambda item: item.at):
+        unique.setdefault(event.id, event)
+    return list(unique.values())
 
 
 def collect(specs: list, since: datetime, until: datetime, root: Path = Path(".")) -> List[Event]:
     from . import folder, github, jsonl
 
+    if since > until:
+        raise ValueError("начало окна позже конца")
     events: List[Event] = []
     for spec in specs:
         kind = spec.get("type")
@@ -22,10 +34,4 @@ def collect(specs: list, since: datetime, until: datetime, root: Path = Path("."
         elif kind == "jsonl":
             events += jsonl.collect(spec, since, until, root)
         # прочие типы (hil_runs и т. п.) — адаптеры профиля, подключаются отдельно
-    seen = set()
-    unique = []
-    for event in sorted(events, key=lambda e: e.at):
-        if event.id not in seen:
-            seen.add(event.id)
-            unique.append(event)
-    return unique
+    return in_window(events, since, until)

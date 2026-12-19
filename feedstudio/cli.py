@@ -24,11 +24,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import album, digest, editorial, ledger, library, motion, profile, sources, storyboard, themes, writer
-from .events import Event, parse_time
-from .sources import folder
+from .events import parse_time
+from .sources import folder, jsonl
 
 ROOT = Path(__file__).resolve().parent.parent
-NOTHING_TO_SHOW = 3  # код выхода story: в ленте нет сюжета с находками — слот пропускается без черновика
+NOTHING_TO_SHOW = 3  # пустое окно: слот пропускается без черновика
 
 
 def load_brand(path: Path) -> motion.Brand:
@@ -165,9 +165,11 @@ def _write_edition(args, prof, board: dict) -> dict:
 def cmd_digest(args) -> int:
     """Лента -> сюжеты -> раскадровка дайджеста. События можно сохранить и переиспользовать (офлайн)."""
     prof = profile.load_profile(args.profile)
-    since = parse_time(args.since)
-    until = parse_time(args.until)
-    events = _events(prof, args, since, until)
+    try:
+        since, until, events = _edition_events(prof, args)
+    except (ValueError, OSError) as exc:
+        print(f"дайджест: {exc}", file=sys.stderr)
+        return 1
     runs = [event for event in events if event.kind == "run"]
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until)
     entries = ledger.load(args.ledger, channel=prof.id) if args.ledger else []
@@ -175,6 +177,9 @@ def cmd_digest(args) -> int:
     clips = library.load_all(lib_path if lib_path.exists() else None, Path(args.media)) if args.media else []
     board = digest.weekly_board(prof, lines, runs, since, until, top=args.top, theme=args.theme, clips=clips,
                                 media_root=Path(args.media) if args.media else None, used_clips=ledger.used_clips(entries, until))
+    if not any(scene["type"] in ("story", "clip", "stat") for scene in board["scenes"]):
+        print("дайджеста нет: внутри окна нет находок или прогонов")
+        return NOTHING_TO_SHOW
     board = _write_edition(args, prof, board)
     print(f"событий: {len(events)} (прогонов {len(runs)}), сюжетов: {len(lines)}, тема ролика: {board['theme']}")
     for line in lines:
@@ -184,13 +189,16 @@ def cmd_digest(args) -> int:
     return 0
 
 
-def _events(prof, args, since, until):
+def _edition_events(prof, args):
+    since, until = parse_time(args.since), parse_time(args.until)
+    if since > until:
+        raise ValueError("начало окна позже конца")
     if args.events and Path(args.events).exists():
-        return [Event.from_json(json.loads(line)) for line in Path(args.events).read_text(encoding="utf-8").splitlines() if line.strip()]
+        return since, until, sources.in_window(jsonl.read_events(Path(args.events)), since, until)
     events = sources.collect(prof.sources, since, until, prof.root)
     if args.events:
         Path(args.events).write_text("".join(json.dumps(e.to_json(), ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
-    return events
+    return since, until, events
 
 
 def cmd_album(args) -> int:
@@ -234,9 +242,11 @@ def cmd_album(args) -> int:
 def cmd_story(args) -> int:
     """Сюжетный пост: сильнейший сюжет с учётом показанного (журнал), клипы из медиатеки, текст модели под проверкой."""
     prof = profile.load_profile(args.profile)
-    since = parse_time(args.since)
-    until = parse_time(args.until)
-    events = _events(prof, args, since, until)
+    try:
+        since, until, events = _edition_events(prof, args)
+    except (ValueError, OSError) as exc:
+        print(f"сюжет: {exc}", file=sys.stderr)
+        return 1
     entries = ledger.load(args.ledger, channel=prof.id) if args.ledger else []
     covered = ledger.covered(entries, until)
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until, covered=covered)
@@ -382,7 +392,7 @@ def main(argv=None) -> int:
     d.add_argument("--since", required=True, help="начало окна, ISO (2026-12-12 или 2026-12-12T00:00:00Z)")
     d.add_argument("--until", required=True)
     d.add_argument("--out", type=Path, required=True)
-    d.add_argument("--events", type=Path, help="JSONL событий: есть — читать отсюда, нет — собрать и сохранить сюда")
+    d.add_argument("--events", type=Path, help="JSONL событий: есть — выбрать запрошенное окно, нет — собрать и сохранить")
     d.add_argument("--top", type=int, default=3)
     d.add_argument("--theme", default="")
     d.add_argument("--write", action="store_true", help="тексты переписывает модель из профиля (writer), код проверяет")
@@ -403,7 +413,7 @@ def main(argv=None) -> int:
     s.add_argument("--since", required=True)
     s.add_argument("--until", required=True)
     s.add_argument("--out", type=Path, required=True)
-    s.add_argument("--events", type=Path)
+    s.add_argument("--events", type=Path, help="JSONL событий: есть — выбрать запрошенное окно, нет — собрать и сохранить")
     s.add_argument("--media", type=Path, help="корень медиатеки (файлы клипов из profiles/<канал>/media/library.json)")
     s.add_argument("--ledger", type=Path, help="журнал показанного: темы и клипы, которые уже уходили")
     s.add_argument("--theme", default="")
