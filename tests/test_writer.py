@@ -4,7 +4,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-from feedstudio import evidence, profile, writer
+from feedstudio import checks, evidence, profile, writer
 
 ROOT = Path(__file__).resolve().parent.parent
 BOARD = {"scenes": [
@@ -45,6 +45,28 @@ def test_kitchen_and_foreign_numbers_are_refused_then_code_text_stays():
     assert board["scenes"][1]["title"] == BOARD["scenes"][1]["title"]
     joined = " ".join(report["problems"])
     assert "версия" in joined and "500" in joined
+
+
+def test_a_word_mixing_two_alphabets_goes_back_to_the_model_and_marks_the_draft():
+    rules = checks.compile_rules()
+    assert checks.problems("а лиidar помогает понять", rules) == ["слово из двух алфавитов: «лиidar»"]
+    assert checks.problems("Pобот едет", rules) == ["слово из двух алфавитов: «Pобот»"], "латинская P вместо Р"
+    assert checks.problems("Quest-шлем, ROS2, Wi-Fi, лидар и STACKFORCE", rules) == []
+    garbled = json.loads(json.dumps(GOOD))
+    garbled["caption"]["details"] = "Робот видит людей, а лиidar подсказывает, где они стоят."
+    answers = [garbled, GOOD]
+    prompts = []
+
+    def call(prompt, config):
+        prompts.append(prompt)
+        return json.dumps(answers[len(prompts) - 1], ensure_ascii=False)
+
+    board, report = writer.rewrite(prof(), BOARD, call=call)
+    assert report["writer"] == "model" and len(prompts) == 2 and "лиidar" in prompts[1]
+    assert "лиidar" not in board["caption"]
+    flagged = writer.review_board(prof(), dict(BOARD, caption="<b>Неделя</b>\n\nа лиidar помогает\n#роббокс #дневник"))
+    assert flagged["copy_review"]["state"] == "needs_edit"
+    assert "подпись: слово из двух алфавитов: «лиidar»" in flagged["copy_review"]["problems"]
 
 
 def test_caption_without_tags_does_not_repeat_code_blockquote():
