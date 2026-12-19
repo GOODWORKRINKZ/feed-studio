@@ -110,20 +110,51 @@ def cmd_frame(args) -> int:
     return 0
 
 
+def _music_plan(args, video: motion.Video, tmp: Path):
+    """Трек, его отрезок и раскадровка со склейками в долю: (трек или None, начало отрезка, раскадровка, видео, заметка)."""
+    from . import music as music_lib
+
+    board_path = Path(args.board)
+    board_data = storyboard.load(board_path)
+    track = music_lib.pick(music_lib.library(Path(args.music)), board_data.get("id", str(board_path)))
+    if track is None:
+        return None, 0.0, board_path, video, ""
+    track_length = media_duration(track)
+    margin = 0.5 * len(video.scenes)  # склейки в долю удлиняют ролик не больше чем на полсекунды на сцену
+    offset = music_lib.best_offset(track, video.duration + margin) if track_length > video.duration + 10 else 0.0
+    if not board_data.get("cut_on_beat", True):
+        return track, offset, board_path, video, ""
+    window = min(video.duration + margin + 1.0, max(0.0, track_length - offset))
+    beats, bpm = music_lib.beat_grid(track, offset, window)
+    if not beats:
+        return track, offset, board_path, video, ", ясного ритма нет — склейки как были"
+    durations, moved, landed = music_lib.snap_cuts([scene.duration for scene in video.scenes], beats)
+    note = f", склейки в долю: {landed} из {len(durations)}, сдвинуто {moved} (темп {bpm:.0f} уд/мин)"
+    if not moved:
+        return track, offset, board_path, video, note
+    snapped = dict(board_data, scenes=[dict(spec, duration=duration) for spec, duration in zip(board_data["scenes"], durations)])
+    board_path = tmp / "board.json"
+    board_path.write_text(json.dumps(snapped, ensure_ascii=False), encoding="utf-8")
+    return track, offset, board_path, build_video(board_path, args.brand, args.assets, args.theme), note
+
+
 def cmd_render(args) -> int:
     started = time.time()
     video = build_video(args.board, args.brand, args.assets, args.theme)
+    tmp = Path(tempfile.mkdtemp(prefix="feedstudio_"))
+    track, offset, board_path, note = None, 0.0, Path(args.board), ""
+    if args.music:
+        track, offset, board_path, video, note = _music_plan(args, video, tmp)
     fps = video.brand.fps
     total = int(round(video.duration * fps))
     crf = board_crf(args)
     workers = max(1, min(args.workers, total // fps or 1))
     bounds = [round(total * i / workers) for i in range(workers + 1)]
-    tmp = Path(tempfile.mkdtemp(prefix="feedstudio_"))
     procs = []
     for index in range(workers):
         segment = tmp / f"seg{index:02d}.mp4"
         cmd = [
-            sys.executable, "-m", "feedstudio.cli", "chunk", str(args.board), str(segment),
+            sys.executable, "-m", "feedstudio.cli", "chunk", str(board_path), str(segment),
             "--brand", str(args.brand), "--assets", str(args.assets),
             "--first", str(bounds[index]), "--last", str(bounds[index + 1]),
             "--crf", str(crf), "--preset", args.preset, "--theme", video.brand.theme,
@@ -138,15 +169,9 @@ def cmd_render(args) -> int:
     listing.write_text("".join(f"file '{seg.as_posix()}'\n" for seg, _ in procs), encoding="utf-8")
     ffmpeg = shutil.which("ffmpeg")
     cmd = [ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
-    if args.music:
-        from . import music as music_lib
-
-        board_key = storyboard.load(args.board).get("id", str(args.board))
-        track = music_lib.pick(music_lib.library(Path(args.music)), board_key)
-        if track is not None:
-            offset = music_lib.best_offset(track, video.duration) if media_duration(track) > video.duration + 10 else 0.0
-            print(f"музыка: {track.name} с {offset:.1f} с")
-            cmd += music_args(track, video.duration, offset=offset)
+    if track is not None:
+        print(f"музыка: {track.name} с {offset:.1f} с{note}")
+        cmd += music_args(track, video.duration, offset=offset)
     cmd += ["-c:v", "copy", "-movflags", "+faststart", str(args.out)]
     code = subprocess.call(cmd, stdin=subprocess.DEVNULL)  # ffmpeg иначе читает stdin и съедает скрипт из `bash -s`
     shutil.rmtree(tmp, ignore_errors=True)
