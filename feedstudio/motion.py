@@ -188,12 +188,29 @@ def static(sprite: Image.Image) -> Image.Image:
     return sprite
 
 
+# короткие предлоги и союзы не висят в конце строки — переносятся вместе со следующим словом
+_HANGING = frozenset("в во с со к ко и а о об обо у на по за из от до не но".split())
+
+
+def _wrap_tokens(paragraph: str) -> List[str]:
+    """Слова абзаца для переноса: «с Новым» — одно целое, тире не начинает строку."""
+    tokens: List[str] = []
+    glue = False
+    for word in paragraph.split():
+        if tokens and (glue or word in ("—", "–")):
+            tokens[-1] += " " + word
+        else:
+            tokens.append(word)
+        glue = word.lower() in _HANGING
+    return tokens
+
+
 def wrap_lines(text: str, fnt, max_width: Optional[int]) -> List[str]:
     """Перенос по словам; fnt — шрифт или `LedFace` (нужен только `getlength`)."""
     lines: List[str] = []
     for paragraph in text.split("\n"):
         line = ""
-        for word in paragraph.split():
+        for word in _wrap_tokens(paragraph):
             candidate = f"{line} {word}".strip()
             if max_width is None or not line or fnt.getlength(candidate) <= max_width:
                 line = candidate

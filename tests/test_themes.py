@@ -73,3 +73,13 @@ def test_led_wrap_uses_the_same_widths_as_drawing():
     sprite = motion.led_text_sprite(brand, "Робот разворачивается и показывает экскурсию", 64, brand.accent, max_width=900)
     assert sprite.info["lines"] == 2
     assert sprite.width - 2 * sprite.info["pad"] <= 900 + 64
+
+
+def test_short_prepositions_do_not_hang_at_line_end():
+    assert motion._wrap_tokens("едет поздравлять с Новым годом и в деканат — тоже") == [
+        "едет", "поздравлять", "с Новым", "годом", "и в деканат —", "тоже"]
+    face = motion.led_face(FONT, 15)
+    for title in ("Робот едет поздравлять с Новым годом", "Робот ведёт экскурсию и отвечает гостям"):
+        lines = motion.wrap_lines(title, face, 182)
+        assert len(lines) == 2
+        assert all(line.split()[-1].lower() not in motion._HANGING for line in lines), lines

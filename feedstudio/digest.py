@@ -241,6 +241,8 @@ def story_board(
         first = topic_clips[0]
         hook.update({"type": "clip", "duration": round(max(6.0, min(8.5, first.len)), 2), "video": first.video_spec(media_root),
                      "clip_titles": [first.title], "where": story_cfg.get("where", "")})
+        if story_cfg.get("where_mark"):
+            hook["where_mark"] = story_cfg["where_mark"]
         used.append(first.id)
     else:
         hook.update(_visual_for(line, since, until, digest))
@@ -254,6 +256,8 @@ def story_board(
                   "video": [c.video_spec(media_root) for c in rest] if len(rest) == 2 else rest[0].video_spec(media_root),
                   "points": [] if len(rest) == 2 else [_shorten(p, 70) for p in phrases[3:5]],
                   "clip_titles": [c.title for c in rest], "where": story_cfg.get("where", "")}
+        if story_cfg.get("where_mark"):
+            detail["where_mark"] = story_cfg["where_mark"]
         if color:
             detail["color"] = color
         if len(rest) == 1 and len(detail["points"]) < 2:

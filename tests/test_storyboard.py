@@ -76,3 +76,21 @@ def test_long_final_hold_frame_does_not_stretch_scene(tmp_path):
     scenes = storyboard.build(brand(), {"scenes": [{"type": "outro", "duration": 1.0, "title": "К", "mascot": "hold.gif"}]}, tmp_path)
     gif = next(item for item in scenes[0].items if isinstance(item, motion.GifItem))
     assert gif.play_seconds == pytest.approx(0.8)
+
+
+def _marks(brand_, items):
+    return [item for item in items if item.y == brand_.height - storyboard.WHERE_MARK_TOP]
+
+
+def test_clip_scene_shows_where_mark_only_when_there_is_room(assets):
+    """Плашка «где снято» внизу клипа: стенд и симулятор видно и без подписи; на содержимое не налезает."""
+    full = motion.Brand(font=FONT)
+    scene = {"type": "clip", "duration": 6.0, "chip": "ДИАЛОГ", "title": "Робот ведёт экскурсию",
+             "video": {"path": "clip.mp4", "start": 0, "len": 6}, "points": ["Разворачивается к людям", "Продолжает экскурсию"],
+             "where_mark": "СТЕНД: ЭТАЖ И ЛЮДИ — СИМУЛЯТОР · ЗВУК УБРАН"}
+    assert len(_marks(full, storyboard.build_clip(full, scene, assets))) == 1
+    stacked = dict(scene, video=[scene["video"], scene["video"]], points=[])
+    assert len(_marks(full, storyboard.build_clip(full, stacked, assets))) == 1
+    crowded = dict(stacked, points=["Очень длинный пункт про то, что робот делает на стенде с гостями"] * 3)
+    assert _marks(full, storyboard.build_clip(full, crowded, assets)) == []
+    assert _marks(full, storyboard.build_clip(full, dict(scene, where_mark=""), assets)) == []

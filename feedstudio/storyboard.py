@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Callable, Dict, List
+from typing import Callable, Dict, List, Optional
 
 from . import widgets
 from .motion import (
@@ -228,7 +228,26 @@ def build_clip(brand: Brand, scene: dict, assets: Path) -> List[Item]:
         item = _text_item(brand, point, 44, brand.text, yy, start, max_width=brand.content_width - 50, x=brand.margin + 44, enter="slide_left")
         items.append(item)
         yy += 58 * item.sprite.info["lines"] + 26
+    mark = _where_mark(brand, scene, bottom=max(y - 36, yy - 26))
+    if mark:
+        items.append(mark)
     return items
+
+
+WHERE_MARK_TOP = 214  # от низа кадра: над подвалом с @каналом
+
+
+def _where_mark(brand: Brand, scene: dict, bottom: float) -> Optional[Item]:
+    """Плашка «где снято» внизу сцены-клипа: стенд и симулятор видно и без подписи к посту.
+    Нет места под содержимым — плашки нет (кадр не налезает на клипы и пункты)."""
+    label = scene.get("where_mark")
+    if not label:
+        return None
+    sprite = chip(brand, label, brand.dim, size=26)
+    y = brand.height - WHERE_MARK_TOP
+    if bottom + 24 > y:
+        return None
+    return Item(sprite, brand.margin, y, start=0.8, enter="fade", enter_dur=0.6)
 
 
 BUILDERS = {
