@@ -103,3 +103,18 @@ def test_scan_cli_json_for_the_studio_script(tmp_path, capsys, monkeypatch):
     assert code == 0 and [clip["privacy"] for clip in out["clips"]] == ["check"] and out["sheet"] == ""
     assert cli.main(["library-set", "--media", str(tmp_path), "--id", out["clips"][0]["id"], "--privacy", "ok"]) == 0
     assert json.loads((tmp_path / "library.json").read_text(encoding="utf-8"))["items"][0]["privacy"] == "ok"
+
+
+def test_chapters_without_own_words_take_the_topics_of_the_whole_recording(tmp_path):
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    video = incoming / "bridge-emulator-washroom-20261217.mp4"
+    video.write_bytes(b"x")
+    video.with_suffix(".srt").write_text(
+        "1\n00:00:00,000 --> 00:00:20,000\nМостик: робот получает задание\n\n"
+        "2\n00:00:20,000 --> 00:01:25,000\nПоездка по коридору — путь Nav2 на полу\n\n"
+        "3\n00:01:25,000 --> 00:01:35,000\nПриехал: в санузле человек\n", encoding="utf-8")
+    added = library.scan(tmp_path, ["incoming"], topics=robbox_topics(), cuts=lambda path: [], probe=lambda path: (95.0, ""))
+    assert "nav" in added[1]["topics"], "Nav2 в главе — тема nav по id"
+    assert all("bridge" in clip["topics"] for clip in added), "bridge-… в имени файла — тема записи целиком"
+    assert added[2]["topics"], "глава без своих слов берёт темы записи"

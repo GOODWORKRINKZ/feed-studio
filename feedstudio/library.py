@@ -199,9 +199,16 @@ def shot_date(path: Path, meta_date: str = "") -> str:
 
 
 def topics_for(text: str, topics: Sequence) -> List[str]:
-    """Темы профиля по словам подписи: «подъезд к человеку» -> nav. Без совпадений — пусто (клип ждёт тему)."""
+    """Темы профиля по словам подписи («подъезд к человеку» -> nav) и по id темы латиницей в имени файла
+    или главе (`bridge-…`, «путь Nav2» -> bridge, nav). Без совпадений — пусто."""
     low = (text or "").lower()
-    return [topic.id for topic in topics if any(word and word.lower() in low for word in getattr(topic, "words", []))]
+    found = []
+    for topic in topics:
+        words = [word.lower() for word in getattr(topic, "words", []) if word]
+        by_id = len(topic.id) >= 3 and re.search(rf"(?<![a-z]){re.escape(topic.id.lower())}", low)
+        if by_id or any(word in low for word in words):
+            found.append(topic.id)
+    return found
 
 
 def _slug(path: Path) -> str:
@@ -238,14 +245,20 @@ def scan(root: Path, folders: Sequence[str], topics: Sequence = (), caption: str
             if not spans:
                 spans = [(start, span, title) for start, span in
                          (windows(duration, cuts(path), length=length, count=count) or [(0.0, round(min(length, duration), 2))])]
+            video_clips = []
             for index, (start, span, clip_title) in enumerate(spans, 1):
                 clip_id = f"{_slug(path)}-{index}"
                 while clip_id in taken_ids:
                     clip_id += "x"
                 taken_ids.add(clip_id)
-                added.append({"id": clip_id, "file": rel, "start": start, "len": span, "date": shot_date(path, meta_date),
-                              "privacy": "check", "topics": topics_for(f"{caption} {clip_title} {path.stem}", topics),
-                              "title": clip_title[:80] or title})
+                video_clips.append({"id": clip_id, "file": rel, "start": start, "len": span, "date": shot_date(path, meta_date),
+                                    "privacy": "check", "topics": topics_for(f"{caption} {clip_title} {path.stem}", topics),
+                                    "title": clip_title[:80] or title})
+            # глава без своих слов — о том же, что и вся запись: темы записи целиком (иначе клип не попадёт ни в один сюжет)
+            shared = list(dict.fromkeys(topic for clip in video_clips for topic in clip["topics"]))
+            for clip in video_clips:
+                clip["topics"] = clip["topics"] or shared
+            added += video_clips
     if added:
         _save_local(root, local + added)
     return added

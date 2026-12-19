@@ -227,14 +227,14 @@ def cmd_library_check(args) -> int:
     if not chosen:
         print("в медиатеке нет клипов для проверки")
         return 1
-    contact_sheet(chosen, Path(args.media), Path(args.out), full=args.full)
+    contact_sheet(chosen, Path(args.media), Path(args.out), full=args.full, font_path=load_brand(prof.brand_path).font)
     print(f"контрольный лист: {args.out} — {len(chosen)} клипов")
     return 0
 
 
-def contact_sheet(clips, media: Path, out: Path, full: bool = False) -> Path:
-    """Лист кадров клипов: строка на клип, слева id, приватность и окно."""
-    from PIL import Image, ImageDraw
+def contact_sheet(clips, media: Path, out: Path, full: bool = False, font_path: str = "") -> Path:
+    """Лист кадров клипов: строка на клип, слева крупно её номер, мелко id, приватность и окно."""
+    from PIL import Image, ImageDraw, ImageFont
 
     tmp = Path(tempfile.mkdtemp(prefix="fs_libcheck_"))
     rows = []
@@ -255,9 +255,12 @@ def contact_sheet(clips, media: Path, out: Path, full: bool = False) -> Path:
     columns = max(len(frames) for _, frames in rows)
     sheet = Image.new("RGB", (190 + columns * (cell_w + 5), (height + 4) * len(rows)), (25, 25, 25))
     draw = ImageDraw.Draw(sheet)
+    number_font = motion.font(font_path, 64) if font_path else ImageFont.load_default()
     for row, (clip, frames) in enumerate(rows):
         y = row * (height + 4)
-        draw.text((4, y + height // 2 - 12), f"{clip.id}\n{clip.privacy} {clip.start:.1f}+{clip.len:.1f}", fill=(255, 255, 0))
+        # номер строки крупно — им Шифу отвечает кнопкой «N: показывать»; id и окно — мелко
+        draw.text((10, y + 6), str(row + 1), font=number_font, fill=(255, 220, 0))
+        draw.text((10, y + height - 34), f"{clip.id[:26]}\n{clip.privacy} {clip.start:.1f}+{clip.len:.1f}", fill=(220, 220, 220))
         for column, frame in enumerate(frames):
             sheet.paste(frame, (190 + column * (cell_w + 5), y))
     sheet.save(out)
@@ -273,7 +276,7 @@ def cmd_library_scan(args) -> int:
     added = library.scan(Path(args.media), args.folder or ["incoming"], topics=topics, caption=args.caption or "", known=known)
     if added and args.sheet:
         clips = [clip for clip in library.load_all(None, Path(args.media)) if clip.id in {item["id"] for item in added}]
-        contact_sheet(clips, Path(args.media), Path(args.sheet), full=True)
+        contact_sheet(clips, Path(args.media), Path(args.sheet), full=True, font_path=load_brand(prof.brand_path).font)
     if args.json:
         print(json.dumps({"clips": added, "sheet": str(args.sheet) if added and args.sheet else ""}, ensure_ascii=False))
         return 0
