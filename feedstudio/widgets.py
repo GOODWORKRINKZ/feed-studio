@@ -431,8 +431,11 @@ def ceiling_markers(brand: Brand, width: int, height: int, count: int = 52) -> C
 # --------------------------------------------------------------------------- столбики по дням
 
 
-def day_bars(brand: Brand, width: int, height: int, data: Sequence[Tuple[str, int]]) -> Callable[[float], Image.Image]:
+def day_bars(brand: Brand, width: int, height: int, data: Sequence[Tuple[str, int]], caption: str = "") -> Callable[[float], Image.Image]:
     base = panel(brand, width, height)
+    if caption:
+        title = text_sprite(brand, caption, 30, brand.dim, shadow=False)
+        composite(base, title, 36 - title.info["pad"], 28 - title.info["pad"])
     peak = max(value for _, value in data) or 1
     n = len(data)
     slot = (width - 80) / n

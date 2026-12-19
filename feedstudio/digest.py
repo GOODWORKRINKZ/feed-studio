@@ -93,7 +93,8 @@ def weekly_board(
             scene["mascot"] = _mascot_spec(line.topic.mascot)
         else:
             per_day = line.per_day(days(since, until))
-            scene["widget"] = {"name": "day_bars", "params": {"data": [[d[8:10], n] for d, n in zip(days(since, until), per_day)]}}
+            scene["widget"] = {"name": "day_bars", "params": {"data": [[d[8:10], n] for d, n in zip(days(since, until), per_day)],
+                                                              "caption": digest.get("pulse_caption", "изменений по дням")}}
             scene["numbers"] = [{"value": sum(per_day), "source": ", ".join(line.sources[:3])}]
         scenes.append(scene)
     if runs:
