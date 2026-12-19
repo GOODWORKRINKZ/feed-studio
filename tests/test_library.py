@@ -118,3 +118,29 @@ def test_chapters_without_own_words_take_the_topics_of_the_whole_recording(tmp_p
     assert "nav" in added[1]["topics"], "Nav2 в главе — тема nav по id"
     assert all("bridge" in clip["topics"] for clip in added), "bridge-… в имени файла — тема записи целиком"
     assert added[2]["topics"], "глава без своих слов берёт темы записи"
+
+
+def test_review_sheet_follows_button_order_and_refuses_missing_ids(tmp_path, monkeypatch):
+    from feedstudio import cli
+
+    media = tmp_path / "library.json"
+    items = [
+        {"id": key, "file": "video.mp4", "start": 1, "len": 5, "date": "2026-12-15", "privacy": "check"}
+        for key in ("one", "two")
+    ]
+    media.write_text(json.dumps({"items": items}), encoding="utf-8")
+    seen = []
+
+    def record_row_order(clips, *args, **kwargs):
+        seen.extend(clip.id for clip in clips)
+
+    monkeypatch.setattr(cli, "contact_sheet", record_row_order)
+    args = [
+        "library-check", "--profile", str(ROOT / "profiles" / "robbox" / "profile.json"),
+        "--media", str(tmp_path), "--out", str(tmp_path / "sheet.jpg"), "--ids",
+    ]
+    assert cli.main([*args, "two,one"]) == 0
+    assert seen == ["two", "one"]
+    assert cli.main([*args, "missing,one"]) == 1
+    assert cli.main([*args, "one,one"]) == 1
+    assert seen == ["two", "one"], "листа с несовпадающими строками быть не должно"

@@ -12,9 +12,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -104,7 +106,14 @@ def _save_local(root: Path, items: List[dict]) -> None:
     path = local_path(root)
     data = {"comment": "Клипы, найденные в медиатеке на месте (feedstudio library-scan). privacy: check — ждёт человека; "
                        "ok — в посты; no — не показывать.", "items": items}
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    descriptor, name = tempfile.mkstemp(dir=root, prefix=".library-")
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, ensure_ascii=False, indent=1) + "\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def windows(duration: float, cuts: Sequence[float], length: float = 6.0, count: int = 3,

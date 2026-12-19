@@ -226,8 +226,15 @@ def cmd_library_check(args) -> int:
     конец): проверка приватности — лица и имена бывают в любом месте кадра."""
     prof = profile.load_profile(args.profile)
     clips = library.load_all(prof.root / "media" / "library.json", Path(args.media))
-    wanted = {item for item in (args.ids or "").split(",") if item}
-    chosen = [clip for clip in clips if (clip.id in wanted if wanted else (clip.privacy == "ok" or args.all))]
+    wanted = [item for item in (args.ids or "").split(",") if item]
+    if wanted:
+        by_id = {clip.id: clip for clip in clips}
+        if len(set(wanted)) != len(wanted) or any(item not in by_id for item in wanted):
+            print("клипы для листа должны существовать и не повторяться", file=sys.stderr)
+            return 1
+        chosen = [by_id[item] for item in wanted]
+    else:
+        chosen = [clip for clip in clips if clip.privacy == "ok" or args.all]
     if not chosen:
         print("в медиатеке нет клипов для проверки")
         return 1
@@ -240,20 +247,26 @@ def contact_sheet(clips, media: Path, out: Path, full: bool = False, font_path: 
     """Лист кадров клипов: строка на клип, слева крупно её номер, мелко id, приватность и окно."""
     from PIL import Image, ImageDraw, ImageFont
 
-    tmp = Path(tempfile.mkdtemp(prefix="fs_libcheck_"))
     rows = []
-    for clip in clips:
-        moments = (clip.start + 0.2, clip.start + clip.len / 2, clip.start + clip.len - 0.2) if full else \
-            (clip.start + 0.2, clip.start + clip.len - 0.2)
-        vf = "scale=320:-2" if full else "crop=iw:ih*0.24:0:ih*0.72,scale=380:-2"
-        frames = []
-        for index, moment in enumerate(moments):
-            frame_path = tmp / f"{clip.id}_{index}.jpg"
-            subprocess.run([shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{moment:.2f}",
-                            "-i", str(media / clip.file), "-frames:v", "1", "-vf", vf, str(frame_path)],
-                           check=True, stdin=subprocess.DEVNULL)
-            frames.append(Image.open(frame_path).convert("RGB"))
-        rows.append((clip, frames))
+    with tempfile.TemporaryDirectory(prefix="fs_libcheck_") as tmp:
+        for clip in clips:
+            edge = min(0.2, clip.len / 4)
+            moments = [clip.start + edge, clip.start + clip.len - edge]
+            if full:
+                moments.insert(1, clip.start + clip.len / 2)
+            vf = "scale=320:-2" if full else "crop=iw:ih*0.24:0:ih*0.72,scale=380:-2"
+            frames = []
+            for index, moment in enumerate(moments):
+                frame_path = Path(tmp) / f"frame_{index}.jpg"
+                subprocess.run(
+                    [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{moment:.2f}",
+                     "-i", str(media / clip.file), "-frames:v", "1", "-vf", vf, str(frame_path)],
+                    check=True, stdin=subprocess.DEVNULL,
+                )
+                with Image.open(frame_path) as image:
+                    frames.append(image.convert("RGB"))
+                frame_path.unlink()
+            rows.append((clip, frames))
     cell_w = rows[0][1][0].width
     height = max(frame.height for _, frames in rows for frame in frames)
     columns = max(len(frames) for _, frames in rows)
@@ -268,7 +281,6 @@ def contact_sheet(clips, media: Path, out: Path, full: bool = False, font_path: 
         for column, frame in enumerate(frames):
             sheet.paste(frame, (190 + column * (cell_w + 5), y))
     sheet.save(out)
-    shutil.rmtree(tmp, ignore_errors=True)
     return out
 
 
