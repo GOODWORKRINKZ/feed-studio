@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.mp4
+*.gif.tmp
+/renders/
+/.venv/
+/.pytest_cache/

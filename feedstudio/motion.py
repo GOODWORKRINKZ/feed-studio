@@ -1,0 +1,697 @@
+"""Моушн-движок студии: ролик по раскадровке, кадр за кадром (Pillow + numpy) -> ffmpeg.
+
+Без браузера и GPU: всё рисует Python, поэтому ролик собирается на любой машине с
+Python 3.10+, Pillow >= 9.0, numpy и ffmpeg — на хосте студии, в CI, у другого канала.
+
+Устройство:
+  Brand       — палитра, шрифт, имя канала (профиль канала задаёт его целиком);
+  Item        — элемент сцены: спрайт + появление/уход (fade_up, pop, slide, zoom);
+  GifItem, CounterItem, TypeItem, DrawItem — то же, но спрайт меняется во времени;
+  Scene       — набор элементов и длительность;
+  Video       — фон, «хром» (LED-строка, сегменты прогресса, подвал) и сцены -> MP4.
+"""
+
+from __future__ import annotations
+
+import math
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, List, Optional, Sequence, Tuple
+
+import numpy as np
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+
+RS = getattr(Image, "Resampling", Image)  # Pillow 9.0 на хосте студии и Pillow 10+ локально
+
+Color = Tuple[int, int, int]
+
+
+# --------------------------------------------------------------------------- время и сглаживание
+
+
+def clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
+    return max(low, min(high, value))
+
+
+def lerp(a: float, b: float, p: float) -> float:
+    return a + (b - a) * p
+
+
+def ease_out_cubic(p: float) -> float:
+    p = clamp(p)
+    return 1 - (1 - p) ** 3
+
+
+def ease_in_out_cubic(p: float) -> float:
+    p = clamp(p)
+    return 4 * p**3 if p < 0.5 else 1 - (-2 * p + 2) ** 3 / 2
+
+
+def ease_out_back(p: float, overshoot: float = 1.7) -> float:
+    p = clamp(p) - 1
+    return p * p * ((overshoot + 1) * p + overshoot) + 1
+
+
+def ease_out_expo(p: float) -> float:
+    p = clamp(p)
+    return 1.0 if p >= 1 else 1 - 2 ** (-10 * p)
+
+
+def phase(t: float, start: float, duration: float) -> float:
+    """Доля пройденного отрезка [start, start + duration] в момент t (0..1)."""
+    if duration <= 0:
+        return 1.0 if t >= start else 0.0
+    return clamp((t - start) / duration)
+
+
+# --------------------------------------------------------------------------- бренд
+
+
+@dataclass
+class Brand:
+    font: str
+    width: int = 1080
+    height: int = 1920
+    fps: int = 30
+    bg: Color = (10, 10, 15)
+    bg2: Color = (6, 40, 44)
+    panel: Color = (24, 26, 33)
+    text: Color = (235, 238, 245)
+    dim: Color = (120, 128, 140)
+    accent: Color = (74, 222, 128)
+    accent2: Color = (34, 211, 238)
+    hot: Color = (255, 120, 40)
+    rainbow: Sequence[Color] = (
+        (168, 0, 255),
+        (255, 0, 140),
+        (255, 70, 20),
+        (255, 200, 0),
+        (120, 255, 0),
+        (0, 230, 200),
+        (20, 90, 255),
+    )
+    name: str = "РОББОКС"
+    handle: str = "@robbox_project"
+    margin: int = 84
+
+    @property
+    def content_width(self) -> int:
+        return self.width - 2 * self.margin
+
+
+_FONT_CACHE: dict = {}
+
+
+def font(path: str, size: int) -> ImageFont.FreeTypeFont:
+    key = (path, size)
+    if key not in _FONT_CACHE:
+        _FONT_CACHE[key] = ImageFont.truetype(path, size)
+    return _FONT_CACHE[key]
+
+
+# --------------------------------------------------------------------------- спрайты
+
+
+def fade(sprite: Image.Image, alpha: float) -> Image.Image:
+    if alpha >= 0.997:
+        return sprite
+    out = sprite.copy()
+    out.putalpha(out.getchannel("A").point(_alpha_lut(alpha)))
+    return out
+
+
+_LUTS: dict = {}
+
+
+def _alpha_lut(alpha: float) -> list:
+    key = int(alpha * 255)
+    if key not in _LUTS:
+        _LUTS[key] = [v * key // 255 for v in range(256)]
+    return _LUTS[key]
+
+
+def composite(frame: Image.Image, sprite: Image.Image, x: float, y: float, alpha: float = 1.0) -> None:
+    """Наложить RGBA-спрайт с отсечением по краям. Кадр RGB — вставка по маске (быстро), RGBA — смешение."""
+    if alpha <= 0.003:
+        return
+    x, y = int(round(x)), int(round(y))
+    width, height = frame.size
+    x0, y0 = max(0, x), max(0, y)
+    x1, y1 = min(width, x + sprite.width), min(height, y + sprite.height)
+    if x0 >= x1 or y0 >= y1:
+        return
+    cropped = False
+    if (x0, y0, x1, y1) != (x, y, x + sprite.width, y + sprite.height):
+        sprite = sprite.crop((x0 - x, y0 - y, x1 - x, y1 - y))
+        cropped = True
+    if frame.mode == "RGB":
+        rgb, mask = _split(sprite, cache=not cropped and sprite.info.get("static", False))
+        if alpha < 0.997:
+            mask = mask.point(_alpha_lut(alpha))
+        frame.paste(rgb, (x0, y0), mask)
+    else:
+        frame.alpha_composite(fade(sprite, alpha), (x0, y0))
+
+
+def _split(sprite: Image.Image, cache: bool):
+    """RGB и альфа спрайта; у статичных спрайтов (текст, плашки, кадры GIF) — из кэша в info."""
+    if cache:
+        rgb = sprite.info.get("_rgb")
+        mask = sprite.info.get("_a")
+        if rgb is not None and rgb.size == sprite.size:
+            return rgb, mask
+    rgb = sprite.convert("RGB")
+    mask = sprite.getchannel("A")
+    if cache:
+        sprite.info["_rgb"] = rgb
+        sprite.info["_a"] = mask
+    return rgb, mask
+
+
+def static(sprite: Image.Image) -> Image.Image:
+    sprite.info["static"] = True
+    return sprite
+
+
+def wrap_lines(text: str, fnt: ImageFont.FreeTypeFont, max_width: Optional[int]) -> List[str]:
+    lines: List[str] = []
+    for paragraph in text.split("\n"):
+        line = ""
+        for word in paragraph.split():
+            candidate = f"{line} {word}".strip()
+            if max_width is None or not line or fnt.getlength(candidate) <= max_width:
+                line = candidate
+            else:
+                lines.append(line)
+                line = word
+        lines.append(line)
+    return lines
+
+
+def text_sprite(
+    brand: Brand,
+    text: str,
+    size: int,
+    color: Color,
+    max_width: Optional[int] = None,
+    line_height: float = 1.12,
+    align: str = "left",
+    shadow: bool = True,
+    tracking: int = 0,
+) -> Image.Image:
+    """Текст в прозрачном спрайте; поле `pad` вокруг — под тень. Позиционировать по `sprite.info['pad']`."""
+    fnt = font(brand.font, size)
+    lines = wrap_lines(text, fnt, max_width)
+    ascent, descent = fnt.getmetrics()
+    step = int(size * line_height)
+
+    def line_width(line: str) -> int:
+        return int(math.ceil(fnt.getlength(line) + tracking * max(0, len(line) - 1)))
+
+    widths = [line_width(line) for line in lines]
+    pad = 26 if shadow else 4
+    width = max(widths) + 2 * pad + 4
+    height = step * (len(lines) - 1) + ascent + descent + 2 * pad
+    sprite = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(sprite)
+    for index, (line, line_w) in enumerate(zip(lines, widths)):
+        if align == "center":
+            x = pad + (max(widths) - line_w) // 2
+        elif align == "right":
+            x = pad + max(widths) - line_w
+        else:
+            x = pad
+        y = pad + index * step
+        if tracking:
+            for char in line:
+                draw.text((x, y), char, font=fnt, fill=color + (255,))
+                x += fnt.getlength(char) + tracking
+        else:
+            draw.text((x, y), line, font=fnt, fill=color + (255,))
+    if shadow:
+        mask = sprite.getchannel("A").filter(ImageFilter.GaussianBlur(9)).point(lambda v: int(v * 0.6))
+        shade = Image.new("RGBA", sprite.size, (0, 0, 0, 0))
+        shade.putalpha(mask)
+        base = Image.new("RGBA", sprite.size, (0, 0, 0, 0))
+        composite(base, shade, 0, 5)
+        base.alpha_composite(sprite)
+        sprite = base
+    sprite.info["pad"] = pad
+    sprite.info["lines"] = len(lines)
+    return static(sprite)
+
+
+def rounded_rect(
+    width: int,
+    height: int,
+    radius: int,
+    fill: Tuple[int, ...],
+    outline: Optional[Tuple[int, ...]] = None,
+    stroke: int = 0,
+    supersample: int = 3,
+) -> Image.Image:
+    big = Image.new("RGBA", (width * supersample, height * supersample), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(big)
+    draw.rounded_rectangle(
+        (0, 0, width * supersample - 1, height * supersample - 1),
+        radius=radius * supersample,
+        fill=fill,
+        outline=outline,
+        width=stroke * supersample,
+    )
+    return static(big.resize((width, height), RS.LANCZOS))
+
+
+def disc(radius: int, color: Color, glow: float = 0.0, supersample: int = 4) -> Image.Image:
+    """Кружок со сглаживанием и мягким свечением вокруг (glow — доля радиуса)."""
+    halo = int(radius * glow)
+    size = 2 * (radius + halo) + 4
+    sprite = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    if halo:
+        mask = Image.new("L", (size, size), 0)
+        ImageDraw.Draw(mask).ellipse((halo + 2, halo + 2, size - halo - 3, size - halo - 3), fill=200)
+        mask = mask.filter(ImageFilter.GaussianBlur(max(1, halo * 0.6)))
+        glow_layer = Image.new("RGBA", (size, size), color + (0,))
+        glow_layer.putalpha(mask)
+        sprite.alpha_composite(glow_layer)
+    big = Image.new("RGBA", (size * supersample, size * supersample), (0, 0, 0, 0))
+    c = size * supersample / 2
+    r = radius * supersample
+    ImageDraw.Draw(big).ellipse((c - r, c - r, c + r, c + r), fill=color + (255,))
+    sprite.alpha_composite(big.resize((size, size), RS.LANCZOS))
+    return static(sprite)
+
+
+def chip(brand: Brand, label: str, color: Color, size: int = 34) -> Image.Image:
+    """Плашка рубрики: «НАВИГАЦИЯ», «ЛИЦА» — обводка цветом рубрики."""
+    text = text_sprite(brand, label, size, color, shadow=False, tracking=3)
+    pad = text.info["pad"]
+    width = text.width - 2 * pad + 56
+    height = size + 34
+    plate = rounded_rect(width, height, height // 2, brand.panel + (235,), color + (255,), 3)
+    composite(plate, text, 28 - pad, (height - text.height) // 2 + 1)
+    return static(plate)
+
+
+def gif_frames(path: Path, crop: Optional[Tuple[int, int, int, int]] = None, scale: int = 1):
+    """Кадры GIF (RGBA) и их длительности в секундах; scale — без сглаживания (пиксели LED)."""
+    source = Image.open(path)
+    frames, durations = [], []
+    for index in range(getattr(source, "n_frames", 1)):
+        source.seek(index)
+        frame = source.convert("RGBA")
+        if crop:
+            frame = frame.crop(crop)
+        if scale != 1:
+            frame = frame.resize((frame.width * scale, frame.height * scale), RS.NEAREST)
+        frames.append(static(frame))
+        durations.append(max(0.02, (source.info.get("duration") or 80) / 1000.0))
+    return frames, durations
+
+
+# --------------------------------------------------------------------------- элементы сцены
+
+
+@dataclass
+class Item:
+    """Элемент сцены. x, y — левый верхний угол спрайта в конечном положении."""
+
+    sprite: Optional[Image.Image]
+    x: float
+    y: float
+    start: float = 0.0
+    enter: str = "fade_up"  # fade_up | fade | slide_left | slide_right | pop | zoom | none
+    enter_dur: float = 0.55
+    end: Optional[float] = None  # когда начать уход (по умолчанию — конец сцены)
+    exit: str = "fade_up"  # fade | fade_up | none
+    exit_dur: float = 0.3
+    distance: float = 60.0
+
+    def sprite_at(self, t: float) -> Optional[Image.Image]:
+        return self.sprite
+
+    def draw(self, frame: Image.Image, t: float, scene_duration: float) -> None:
+        if t < self.start:
+            return
+        sprite = self.sprite_at(t)
+        if sprite is None:
+            return
+        p_in = phase(t, self.start, self.enter_dur)
+        end = self.end if self.end is not None else scene_duration - self.exit_dur
+        p_out = phase(t, end, self.exit_dur) if self.exit != "none" else 0.0
+        alpha = 1.0
+        dx = dy = 0.0
+        scale = 1.0
+        if self.enter == "fade_up":
+            e = ease_out_cubic(p_in)
+            alpha, dy = e, (1 - e) * self.distance
+        elif self.enter == "fade":
+            alpha = ease_out_cubic(p_in)
+        elif self.enter == "slide_left":
+            e = ease_out_expo(p_in)
+            alpha, dx = min(1.0, p_in * 2.5), (1 - e) * self.distance * 3
+        elif self.enter == "slide_right":
+            e = ease_out_expo(p_in)
+            alpha, dx = min(1.0, p_in * 2.5), -(1 - e) * self.distance * 3
+        elif self.enter == "pop":
+            alpha, scale = min(1.0, p_in * 3), max(0.05, ease_out_back(p_in))
+        elif self.enter == "zoom":
+            e = ease_out_cubic(p_in)
+            alpha, scale = e, 1.25 - 0.25 * e
+        if p_out > 0:
+            e = ease_in_out_cubic(p_out)
+            alpha *= 1 - e
+            if self.exit == "fade_up":
+                dy -= e * self.distance * 0.8
+        if alpha <= 0.003:
+            return
+        if abs(scale - 1.0) > 0.004:
+            width = max(1, int(sprite.width * scale))
+            height = max(1, int(sprite.height * scale))
+            resample = RS.NEAREST if getattr(self, "pixelated", False) else RS.BILINEAR
+            scaled = sprite.resize((width, height), resample)
+            composite(
+                frame,
+                scaled,
+                self.x + dx + (sprite.width - width) / 2,
+                self.y + dy + (sprite.height - height) / 2,
+                alpha,
+            )
+        else:
+            composite(frame, sprite, self.x + dx, self.y + dy, alpha)
+
+
+@dataclass
+class GifItem(Item):
+    frames: List[Image.Image] = field(default_factory=list)
+    durations: List[float] = field(default_factory=list)
+    pixelated: bool = True
+
+    def sprite_at(self, t: float) -> Optional[Image.Image]:
+        if not self.frames:
+            return None
+        total = sum(self.durations)
+        local = (t - self.start) % total
+        for frame, duration in zip(self.frames, self.durations):
+            if local < duration:
+                return frame
+            local -= duration
+        return self.frames[-1]
+
+
+@dataclass
+class CounterItem(Item):
+    """Число, которое «набегает» от 0 до value."""
+
+    brand: Optional[Brand] = None
+    value: int = 0
+    size: int = 220
+    color: Color = (74, 222, 128)
+    prefix: str = ""
+    suffix: str = ""
+    count_dur: float = 1.2
+    _cache: dict = field(default_factory=dict)
+
+    def sprite_at(self, t: float) -> Optional[Image.Image]:
+        p = ease_out_expo(phase(t, self.start, self.count_dur))
+        current = int(round(self.value * p))
+        if current not in self._cache:
+            self._cache[current] = text_sprite(self.brand, f"{self.prefix}{current}{self.suffix}", self.size, self.color)
+        return self._cache[current]
+
+
+@dataclass
+class TypeItem(Item):
+    """Текст печатается по буквам (курсор — блок цвета акцента)."""
+
+    brand: Optional[Brand] = None
+    text: str = ""
+    size: int = 48
+    color: Color = (235, 238, 245)
+    max_width: Optional[int] = None
+    cps: float = 28.0
+    _cache: dict = field(default_factory=dict)
+
+    def sprite_at(self, t: float) -> Optional[Image.Image]:
+        count = min(len(self.text), int((t - self.start) * self.cps))
+        cursor = count < len(self.text) and int(t * 4) % 2 == 0
+        key = (count, cursor)
+        if key not in self._cache:
+            shown = self.text[:count] + ("|" if cursor else "")
+            self._cache[key] = text_sprite(self.brand, shown or " ", self.size, self.color, self.max_width)
+        return self._cache[key]
+
+
+@dataclass
+class DrawItem(Item):
+    """Элемент, который рисует функция fn(local_t) -> RGBA (схемы, графики, карты)."""
+
+    fn: Optional[Callable[[float], Image.Image]] = None
+
+    def sprite_at(self, t: float) -> Optional[Image.Image]:
+        return self.fn(t - self.start) if self.fn else None
+
+
+@dataclass
+class Scene:
+    duration: float
+    items: List[Item]
+    name: str = ""
+
+    def draw(self, frame: Image.Image, t: float) -> None:
+        for item in self.items:
+            item.draw(frame, t, self.duration)
+
+
+# --------------------------------------------------------------------------- фон и «хром»
+
+
+def _blob(radius: int, color: Color, strength: float) -> Image.Image:
+    size = radius * 4
+    mask = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(mask).ellipse((radius, radius, 3 * radius, 3 * radius), fill=int(255 * strength))
+    mask = mask.filter(ImageFilter.GaussianBlur(radius * 0.55))
+    blob = Image.new("RGBA", (size, size), color + (0,))
+    blob.putalpha(mask)
+    return blob
+
+
+class Background:
+    """Градиент, сетка точек и медленные пятна света.
+
+    Пятна мягкие, поэтому считаются в 1/4 разрешения и обновляются раз в STEP кадров:
+    кадр собирается в RGB, без полноразмерного смешения RGBA.
+    """
+
+    LOW = 4
+    STEP = 2
+
+    def __init__(self, brand: Brand):
+        self.brand = brand
+        width, height = brand.width // self.LOW, brand.height // self.LOW
+        ys = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None, None]
+        top = np.array(brand.bg, np.float32)
+        bottom = np.array(brand.bg2, np.float32)
+        gradient = top + (bottom - top) * (ys**1.8)
+        gradient = np.repeat(gradient, width, axis=1)
+        xs = np.linspace(-1, 1, width, dtype=np.float32)[None, :]
+        yv = np.linspace(-1, 1, height, dtype=np.float32)[:, None]
+        vignette = 1 - 0.45 * np.clip(xs**2 * 0.9 + yv**2 * 0.6 - 0.25, 0, 1)
+        gradient = gradient * vignette[..., None]
+        self.base = Image.fromarray(gradient.clip(0, 255).astype(np.uint8)).convert("RGBA")
+        self.blobs = [
+            (_blob(70, brand.accent2, 0.30), 0.25, 0.30, 0.18, 0.10, 0.23),
+            (_blob(60, brand.accent, 0.22), 0.80, 0.62, 0.15, 0.12, 0.19),
+            (_blob(55, brand.rainbow[0], 0.20), 0.30, 0.85, 0.20, 0.08, 0.17),
+        ]
+        self.grain = self._grain()
+        self._cache_key = None
+        self._cache = None
+
+    def _grain(self) -> Image.Image:
+        """Сетка редких точек — «технический» фон, как миллиметровка (прибавляется к RGB)."""
+        layer = Image.new("RGB", (self.brand.width, self.brand.height), (0, 0, 0))
+        draw = ImageDraw.Draw(layer)
+        step = 36
+        for y in range(step // 2, self.brand.height, step):
+            for x in range(step // 2, self.brand.width, step):
+                draw.point((x, y), fill=(16, 16, 16))
+        return layer
+
+    def frame(self, t: float) -> Image.Image:
+        key = int(t * self.brand.fps) // self.STEP
+        if key != self._cache_key:
+            tt = key * self.STEP / self.brand.fps
+            low = self.base.copy()
+            width, height = low.size
+            for index, (sprite, cx, cy, ax, ay, speed) in enumerate(self.blobs):
+                x = (cx + ax * math.sin(tt * speed * 2 * math.pi / 6 + index)) * width
+                y = (cy + ay * math.cos(tt * speed * 2 * math.pi / 7 + index * 2)) * height
+                composite(low, sprite, x - sprite.width / 2, y - sprite.height / 2)
+            full = low.convert("RGB").resize((self.brand.width, self.brand.height), RS.BILINEAR)
+            self._cache = ImageChops.add(full, self.grain)
+            self._cache_key = key
+        return self._cache.copy()
+
+
+class Chrome:
+    """Постоянные детали кадра: LED-строка бренда, сегменты прогресса сцен, подвал."""
+
+    def __init__(self, brand: Brand, scene_durations: Sequence[float]):
+        self.brand = brand
+        self.durations = list(scene_durations)
+        self.dots = []
+        count = 31
+        span = brand.content_width
+        gap = span / (count - 1)
+        for index in range(count):
+            color = brand.rainbow[(index // 2) % len(brand.rainbow)] if index % 2 == 0 else (44, 46, 56)
+            self.dots.append((brand.margin + index * gap, disc(9, color, glow=0.9 if index % 2 == 0 else 0.0)))
+        handle = text_sprite(brand, brand.handle, 34, brand.dim, shadow=False)
+        mark = text_sprite(brand, brand.name, 44, brand.accent, shadow=False)
+        self.handle = handle
+        self.mark = mark
+
+    def draw(self, frame: Image.Image, t: float) -> None:
+        brand = self.brand
+        total = sum(self.durations)
+        # LED-строка: волна яркости бежит слева направо
+        for index, (x, sprite) in enumerate(self.dots):
+            wave = 0.5 + 0.5 * math.sin(t * 5.0 - index * 0.45)
+            alpha = 0.35 + 0.65 * wave if index % 2 == 0 else 0.9
+            composite(frame, sprite, x - sprite.width / 2, 78 - sprite.height / 2, alpha)
+        # сегменты прогресса, как в сторис: рисуем в прозрачной полосе и кладём по маске
+        gap = 10
+        width_all = brand.content_width
+        strip = Image.new("RGBA", (width_all + 2, 10), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(strip)
+        x = 0.0
+        elapsed = t
+        for duration in self.durations:
+            seg_w = (width_all - gap * (len(self.durations) - 1)) * duration / total
+            draw.rounded_rectangle((x, 2, x + seg_w, 8), radius=3, fill=(255, 255, 255, 40))
+            fill = clamp(elapsed / duration)
+            if fill > 0:
+                draw.rounded_rectangle((x, 2, x + max(6, seg_w * fill), 8), radius=3, fill=brand.text + (225,))
+            elapsed -= duration
+            x += seg_w + gap
+        composite(frame, strip, brand.margin, 114)
+        # подвал
+        pad_h = self.handle.info["pad"]
+        pad_m = self.mark.info["pad"]
+        composite(frame, self.handle, brand.margin - pad_h, brand.height - 118 - pad_h, 0.9)
+        composite(
+            frame, self.mark, brand.width - brand.margin - self.mark.width + pad_m, brand.height - 126 - pad_m, 1.0
+        )
+
+
+# --------------------------------------------------------------------------- ролик
+
+
+class Video:
+    def __init__(self, brand: Brand, scenes: List[Scene]):
+        self.brand = brand
+        self.scenes = scenes
+        self.background = Background(brand)
+        self.chrome = Chrome(brand, [scene.duration for scene in scenes])
+
+    @property
+    def duration(self) -> float:
+        return sum(scene.duration for scene in self.scenes)
+
+    def scene_at(self, t: float) -> Tuple[Scene, float]:
+        for scene in self.scenes:
+            if t < scene.duration:
+                return scene, t
+            t -= scene.duration
+        return self.scenes[-1], self.scenes[-1].duration
+
+    def frame_at(self, t: float) -> Image.Image:
+        frame = self.background.frame(t)
+        scene, local = self.scene_at(t)
+        scene.draw(frame, local)
+        self.chrome.draw(frame, t)
+        return frame
+
+    def render(
+        self,
+        out_path: Path,
+        music: Optional[Path] = None,
+        crf: int = 20,
+        preset: str = "medium",
+        log_path: Optional[Path] = None,
+        progress: Optional[Callable[[int, int], None]] = None,
+        frame_range: Optional[Tuple[int, int]] = None,
+    ) -> Path:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("нет ffmpeg в PATH")
+        brand = self.brand
+        total_frames = int(round(self.duration * brand.fps))
+        first, last = frame_range or (0, total_frames)
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            f"{brand.width}x{brand.height}",
+            "-r",
+            str(brand.fps),
+            "-i",
+            "-",
+        ]
+        if music:
+            cmd += ["-stream_loop", "-1", "-i", str(music)]
+        cmd += ["-map", "0:v"]
+        if music:
+            fade_out = max(0.0, self.duration - 1.6)
+            cmd += [
+                "-map",
+                "1:a",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-af",
+                f"afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=1.6",
+                "-t",
+                f"{self.duration:.3f}",
+            ]
+        cmd += [
+            "-c:v",
+            "libx264",
+            "-preset",
+            preset,
+            "-crf",
+            str(crf),
+            "-pix_fmt",
+            "yuv420p",
+            "-profile:v",
+            "high",
+            "-movflags",
+            "+faststart",
+            str(out_path),
+        ]
+        log = open(log_path, "wb") if log_path else subprocess.DEVNULL
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=log)
+        try:
+            for index in range(first, last):
+                frame = self.frame_at(index / brand.fps)
+                proc.stdin.write(frame.tobytes())
+                if progress and index % brand.fps == 0:
+                    progress(index, last)
+        finally:
+            proc.stdin.close()
+            code = proc.wait()
+            if log_path:
+                log.close()
+        if code != 0:
+            raise RuntimeError(f"ffmpeg завершился с кодом {code}")
+        return out_path

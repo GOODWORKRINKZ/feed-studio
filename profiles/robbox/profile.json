@@ -1,0 +1,122 @@
+{
+ "id": "robbox",
+ "title": "РОББОКС — дневник робота",
+ "language": "ru",
+ "channel": {
+  "telegram": "@robbox_project"
+ },
+ "brand": "brand.json",
+ "schedule": {
+  "timezone": "UTC+01:00",
+  "slots": [
+   {
+    "day": "tue",
+    "time": "11:00",
+    "format": "story"
+   },
+   {
+    "day": "thu",
+    "time": "11:00",
+    "format": "story"
+   },
+   {
+    "day": "sat",
+    "time": "11:00",
+    "format": "weekly_digest"
+   }
+  ],
+  "min_gap_hours": 48,
+  "preview_hours_before": 3
+ },
+ "gate": {
+  "mode": "button",
+  "proposed": "auto_unless_cancelled",
+  "note": "предложено Шифу 19.12: превью за 3 ч, молчание = согласие, «Не выпускать», «Удалить» 48 ч; включить после его «ок»"
+ },
+ "sources": [
+  {
+   "type": "github",
+   "repo": "krikz/rob_box_project",
+   "events": [
+    "merged_pr",
+    "closed_issue"
+   ],
+   "workflow_runs": [
+    "L: Deploy and Verify"
+   ]
+  },
+  {
+   "type": "folder",
+   "path": "quest_videos",
+   "media": [
+    "mp4",
+    "jpg",
+    "png"
+   ],
+   "privacy": [
+    "mute_audio",
+    "check_faces"
+   ]
+  },
+  {
+   "type": "hil_runs",
+   "host": "sandbox",
+   "path": "/home/ros2/rob_box_hilvideo/out"
+  }
+ ],
+ "editorial": {
+  "audience": "внешние читатели: что робот умеет и как себя ведёт",
+  "kitchen_commit_types": [
+   "build",
+   "chore",
+   "ci",
+   "deps",
+   "test",
+   "docs",
+   "refactor",
+   "style"
+  ],
+  "kitchen_scopes": [
+   "ci",
+   "deploy",
+   "deploy-gate",
+   "deps",
+   "lint",
+   "registry",
+   "runbook",
+   "tests",
+   "decisions"
+  ],
+  "forbidden": [
+   "номера PR и issue",
+   "имена веток",
+   "типы коммитов",
+   "пути и файлы",
+   "версии пакетов",
+   "пины"
+  ],
+  "tags": [
+   "#роббокс",
+   "#навигация",
+   "#симуляция",
+   "#железо",
+   "#светодиоды",
+   "#голос",
+   "#музыка",
+   "#безопасность",
+   "#тесты",
+   "#opensource",
+   "#ros2",
+   "#raspberrypi",
+   "#люди",
+   "#дневник",
+   "#какэтоработает",
+   "#цифры",
+   "#честность"
+  ],
+  "honesty": "цифра без источника не рисуется; красное называем красным"
+ },
+ "assets": {
+  "mascot": "../../../rob_box_project/docs/assets/animations"
+ }
+}

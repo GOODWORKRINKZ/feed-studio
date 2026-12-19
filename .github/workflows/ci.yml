@@ -1,0 +1,29 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # как на хосте студии robbox (Ubuntu 22.04): Pillow 9.0.1, numpy 1.21
+          - python: "3.10"
+            pins: "pillow==9.0.1 numpy==1.21.5"
+          - python: "3.12"
+            pins: "pillow numpy"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: deps
+        run: pip install ${{ matrix.pins }} pytest
+      - name: tests
+        run: python -m pytest -v

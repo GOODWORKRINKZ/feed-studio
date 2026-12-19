@@ -1,0 +1,40 @@
+"""Командная строка: ролик режется на куски, склеивается, длина и кадры сходятся. Нужен ffmpeg."""
+
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+
+pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="нет ffmpeg")
+
+
+def test_parallel_render_matches_duration(tmp_path):
+    brand = {"font": str(ROOT / "profiles/robbox/fonts/PTSans-Bold.ttf"), "width": 216, "height": 384, "fps": 10, "margin": 16}
+    (tmp_path / "brand.json").write_text(json.dumps(brand), encoding="utf-8")
+    frames = [Image.new("RGB", (441, 70), (0, i * 60, 0)) for i in range(3)]
+    frames[0].save(tmp_path / "face.gif", save_all=True, append_images=frames[1:], duration=80, loop=0)
+    board = {"scenes": [
+        {"type": "title", "duration": 1.0, "title": "Тест", "mascot": {"gif": "face.gif"}},
+        {"type": "outro", "duration": 1.0, "title": "Конец"},
+    ]}
+    (tmp_path / "board.json").write_text(json.dumps(board, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "out.mp4"
+    subprocess.run(
+        [sys.executable, "-m", "feedstudio.cli", "render", str(tmp_path / "board.json"), str(out),
+         "--brand", str(tmp_path / "brand.json"), "--assets", str(tmp_path), "--workers", "2"],
+        check=True, cwd=ROOT,
+    )
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_read_frames,width,height", "-of", "json", str(out)],
+        capture_output=True, text=True, check=True,
+    )
+    stream = json.loads(probe.stdout)["streams"][0]
+    assert (stream["width"], stream["height"]) == (216, 384)
+    assert int(stream["nb_read_frames"]) == 20
