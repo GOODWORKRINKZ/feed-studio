@@ -74,7 +74,9 @@ BEAT_RATE = 22050  # Гц: для долей хватает, а декодиро
 BEAT_HOP = 512  # отсчётов между кадрами огибающей (~23 мс)
 BEAT_WINDOW = 1024
 TEMPO_RANGE = (60.0, 190.0)  # уд/мин: за пределами — вдвое быстрее или медленнее реального ритма
-MIN_BEAT_CONFIDENCE = 0.12  # доля автокорреляции на периоде от нулевой: ниже — ритма нет (шум, эмбиент, речь)
+# Доля автокорреляции на периоде от нулевой: ниже — ритма нет (шум, эмбиент, речь, вступление без барабанов).
+# Замер 19.12: белый шум по 12 с — 0,10–0,21; треки медиатеки РОББОКСа в ритмичной части — 0,35–0,81.
+MIN_BEAT_CONFIDENCE = 0.25
 
 
 def _decode(track: Path, offset: float, length: float, rate: int = BEAT_RATE) -> np.ndarray:
@@ -98,7 +100,12 @@ def onset_envelope(samples: np.ndarray, hop: int = BEAT_HOP, window: int = BEAT_
     flux = np.concatenate([[0.0], np.maximum(0.0, np.diff(spectra, axis=0)).sum(axis=1)])
     width = 9  # ~0,2 с: локальный фон, чтобы громкий припев не перевешивал тихий куплет
     background = np.convolve(flux, np.ones(width) / width, mode="same")
-    return np.maximum(0.0, flux - background).astype(np.float32)
+    envelope = np.maximum(0.0, flux - background)
+    # края отрезка — обрыв звука, а не атака: всплеск на последнем кадре перетягивал на себя фазу сетки долей
+    edge = 4
+    envelope[:edge] = 0.0
+    envelope[-edge:] = 0.0
+    return envelope.astype(np.float32)
 
 
 def _tempo(envelope: np.ndarray, frame_rate: float) -> Tuple[float, float]:
@@ -141,11 +148,15 @@ def beat_grid(track: Path, offset: float, length: float) -> Tuple[List[float], f
     if period <= 0 or confidence < MIN_BEAT_CONFIDENCE:
         return [], 0.0
     count = int(len(envelope) / period) + 1
+    # фазу выбирают все доли понемногу, а не одна громкая атака: выбросы срезаны по 98-му процентилю,
+    # соседние кадры сглажены — сетка в ±1 кадр от атаки её не теряет
+    clipped = np.minimum(envelope, np.percentile(envelope, 98))
+    smooth = np.convolve(clipped, np.array([0.25, 0.5, 0.25]), mode="same")
     best_phase, best_score = 0.0, -1.0
-    for phase in np.arange(0.0, period, 0.5):
+    for phase in np.arange(0.0, period, 0.25):
         positions = np.round(phase + period * np.arange(count)).astype(int)
-        positions = positions[positions < len(envelope)]
-        score = float(envelope[positions].sum())
+        positions = positions[positions < len(smooth)]
+        score = float(smooth[positions].sum())
         if score > best_score:
             best_phase, best_score = float(phase), score
     centre = BEAT_WINDOW / 2 / BEAT_RATE  # кадр огибающей описывает середину своего окна
