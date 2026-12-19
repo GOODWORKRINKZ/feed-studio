@@ -564,9 +564,10 @@ class VideoItem(Item):
             width, height = self.box
             vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={self.fps}"
             subprocess.run(
-                [shutil.which("ffmpeg") or "ffmpeg", "-v", "error", "-y", "-ss", str(self.clip_start), "-t", str(self.clip_len),
+                [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(self.clip_start), "-t", str(self.clip_len),
                  "-i", self.path, "-an", "-vf", vf, "-q:v", "3", str(work / "f_%05d.jpg")],
                 check=True,
+                stdin=subprocess.DEVNULL,
             )
             try:
                 work.rename(target)

@@ -108,7 +108,7 @@ def cmd_render(args) -> int:
             "--crf", str(args.crf), "--preset", args.preset, "--theme", video.brand.theme,
         ]
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]))
-        procs.append((segment, subprocess.Popen(cmd, env=env)))
+        procs.append((segment, subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL)))
     failed = [str(seg) for seg, proc in procs if proc.wait() != 0]
     if failed:
         print("не собрались куски:", failed, file=sys.stderr)
@@ -116,11 +116,11 @@ def cmd_render(args) -> int:
     listing = tmp / "list.txt"
     listing.write_text("".join(f"file '{seg.as_posix()}'\n" for seg, _ in procs), encoding="utf-8")
     ffmpeg = shutil.which("ffmpeg")
-    cmd = [ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
+    cmd = [ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
     if args.music:
         cmd += music_args(Path(args.music), video.duration)
     cmd += ["-c:v", "copy", "-movflags", "+faststart", str(args.out)]
-    code = subprocess.call(cmd)
+    code = subprocess.call(cmd, stdin=subprocess.DEVNULL)  # ffmpeg иначе читает stdin и съедает скрипт из `bash -s`
     shutil.rmtree(tmp, ignore_errors=True)
     if code != 0:
         print("склейка не удалась", file=sys.stderr)
