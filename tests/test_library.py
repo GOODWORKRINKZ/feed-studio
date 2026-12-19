@@ -88,3 +88,18 @@ def test_subtitles_next_to_the_video_give_chapters_and_titles(tmp_path):
     assert [(item["start"], item["len"]) for item in added] == [(3.75, 6.0), (11.2, 4.6)], "глава короче 3 с не берётся"
     assert added[0]["title"].startswith("Голосом из шлема") and "nav" in added[0]["topics"]
     assert added[1]["title"] == "Деканат: «Добрый вечер!»" and added[1]["date"] == "2026-12-21"
+
+
+def test_scan_cli_json_for_the_studio_script(tmp_path, capsys, monkeypatch):
+    from feedstudio import cli
+
+    (tmp_path / "incoming").mkdir()
+    (tmp_path / "incoming" / "clip-20261221.mp4").write_bytes(b"x")
+    monkeypatch.setattr(library, "_probe", lambda path: (9.0, ""))
+    monkeypatch.setattr(library, "scene_cuts", lambda path, threshold=0.3: [])
+    code = cli.main(["library-scan", "--profile", str(ROOT / "profiles" / "robbox" / "profile.json"), "--media", str(tmp_path),
+                     "--caption", "Робот у ёлки", "--json"])
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert code == 0 and [clip["privacy"] for clip in out["clips"]] == ["check"] and out["sheet"] == ""
+    assert cli.main(["library-set", "--media", str(tmp_path), "--id", out["clips"][0]["id"], "--privacy", "ok"]) == 0
+    assert json.loads((tmp_path / "library.json").read_text(encoding="utf-8"))["items"][0]["privacy"] == "ok"

@@ -271,16 +271,16 @@ def cmd_library_scan(args) -> int:
     known = library.load(prof.root / "media" / "library.json") if (prof.root / "media" / "library.json").exists() else []
     topics = editorial.topics_from_profile(prof.editorial)
     added = library.scan(Path(args.media), args.folder or ["incoming"], topics=topics, caption=args.caption or "", known=known)
+    if added and args.sheet:
+        clips = [clip for clip in library.load_all(None, Path(args.media)) if clip.id in {item["id"] for item in added}]
+        contact_sheet(clips, Path(args.media), Path(args.sheet), full=True)
+    if args.json:
+        print(json.dumps({"clips": added, "sheet": str(args.sheet) if added and args.sheet else ""}, ensure_ascii=False))
+        return 0
     for item in added:
         print(f"клип {item['id']}: {item['file']} {item['start']:.1f}+{item['len']:.1f} с, {item['date']}, "
               f"темы {item['topics'] or 'нет'}, privacy {item['privacy']}")
-    if not added:
-        print("новых видео нет")
-        return 0
-    if args.sheet:
-        clips = [clip for clip in library.load_all(None, Path(args.media)) if clip.id in {item["id"] for item in added}]
-        contact_sheet(clips, Path(args.media), Path(args.sheet), full=True)
-        print(f"лист кадров: {args.sheet}")
+    print(f"лист кадров: {args.sheet}" if added and args.sheet else ("" if added else "новых видео нет"))
     return 0
 
 
@@ -349,6 +349,7 @@ def main(argv=None) -> int:
     ls.add_argument("--folder", action="append", help="папка внутри медиатеки (можно несколько; по умолчанию incoming)")
     ls.add_argument("--caption", default="", help="подпись: заголовок клипа и темы по словам профиля")
     ls.add_argument("--sheet", type=Path, help="лист кадров новых клипов (кадр целиком) — человеку на проверку")
+    ls.add_argument("--json", action="store_true", help="вывод одной строкой JSON: {clips, sheet} — для скрипта студии")
     lu = sub.add_parser("library-set", help="решение человека по клипу медиатеки: приватность, заголовок, темы")
     lu.add_argument("--media", type=Path, required=True)
     lu.add_argument("--id", required=True)
