@@ -44,3 +44,11 @@ def test_kitchen_and_foreign_numbers_are_refused_then_code_text_stays():
     assert board["scenes"][1]["title"] == BOARD["scenes"][1]["title"]
     joined = " ".join(report["problems"])
     assert "версия" in joined and "500" in joined
+
+
+def test_caption_without_tags_does_not_repeat_code_blockquote():
+    board = json.loads(json.dumps(BOARD))
+    board["caption"] = "<b>x</b>\n\n<blockquote expandable>код</blockquote>"
+    out, report = writer.rewrite(prof(), board, call=lambda prompt, config: json.dumps(GOOD, ensure_ascii=False))
+    assert report["writer"] == "model"
+    assert out["caption"].count("<blockquote") == 1

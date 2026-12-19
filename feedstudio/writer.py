@@ -69,7 +69,8 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
     }
     lines = [
         f"Ты — редактор канала «{profile.title}». Аудитория: {editorial.get('audience', 'читатели канала')}.",
-        "Перепиши тексты еженедельного ролика и поста живым, простым русским языком: глагол впереди, без канцелярита,",
+        f"Период ленты: {_period(board)}. Перепиши тексты ролика-дайджеста за этот период и поста к нему живым,",
+        "простым русским языком: глагол впереди, без канцелярита, не называй период «неделей», если он длиннее,",
         "без восклицательных знаков подряд, без рекламы. Пиши о том, что умеет и как ведёт себя робот, а не о коде.",
         "Нельзя: номера PR и задач, версии, слово «пин», ветки, файлы, имена функций и тулов латиницей, выдумывать факты.",
         f"Числа — только из этого списка: {allowed_numbers}. Если в находке сказано «стенд», «симулятор», «гости в симе» —",
@@ -86,6 +87,14 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
     if problems:
         lines += ["", "В прошлом ответе были ошибки — исправь их:", *[f"- {p}" for p in problems]]
     return "\n".join(lines)
+
+
+def _period(board: dict) -> str:
+    """Период из кикера титра («ДНЕВНИК · 12–19 ДЕКАБРЯ») — модели, чтобы не путала неделю и год."""
+    for scene in board["scenes"]:
+        if scene["type"] == "title" and " · " in scene.get("kicker", ""):
+            return scene["kicker"].split(" · ", 1)[1].lower()
+    return "неизвестен"
 
 
 def _allowed_numbers(board: dict) -> set:
@@ -166,8 +175,10 @@ def apply(board: dict, result: dict, profile) -> dict:
     for scene, line in zip(stories, caption["lines"]):
         lines.append(f"• {html.escape(line)}")
     lines += ["", f"<blockquote expandable>{html.escape(caption['details'])}</blockquote>"]
-    tags = board["caption"].strip().splitlines()[-1] if board.get("caption") else " ".join(digest.get("tags", []))
-    lines += ["", tags]
+    last = board["caption"].strip().splitlines()[-1] if board.get("caption") else ""
+    tags = last if re.fullmatch(r"(?:#[^\s#]+\s*)+", last.strip()) else " ".join(digest.get("tags", []))
+    if tags.strip():
+        lines += ["", tags.strip()]
     out["caption"] = "\n".join(lines)
     out["writer"] = "model"
     return out
