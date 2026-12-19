@@ -6,7 +6,8 @@
   story   — рубрика, заголовок сюжета, анимированная схема (widget) и 2–3 пункта;
   media   — рубрика, заголовок, GIF/картинка крупно, счётчик и подпись;
   stat    — рубрика, большое число с подписью и график (widget);
-  outro   — маскот, имя канала, подпись.
+  outro   — маскот, имя канала, подпись;
+  album_item — кадр фото или видео целиком, подпись, порядковый номер.
 
 У каждого числа в раскадровке есть источник (`source`) — без него сцена не строится
 (правило честности канала: цифра без источника не рисуется).
@@ -269,6 +270,58 @@ def _where_mark(brand: Brand, scene: dict, bottom: float) -> Optional[Item]:
     return Item(sprite, brand.margin, y, start=0.8, enter="fade", enter_dur=0.6)
 
 
+def build_album_item(brand: Brand, scene: dict, assets: Path) -> List[Item]:
+    """Фотодневник: большой кадр целиком, заголовок, номер карточки и подпись."""
+    scale = min(brand.width / 1080, brand.height / 1920)
+
+    def px(value: int) -> int:
+        return max(1, int(value * scale))
+
+    width = brand.content_width
+    header = int(brand.height * 0.105)
+    emblem = chip(brand, scene["chip"], brand.accent, size=max(10, px(30)))
+    counter = text_sprite(brand, scene["number"], max(12, px(35)), brand.dim, shadow=False)
+    items: List[Item] = [
+        Item(emblem, brand.margin, header, start=0.05, enter="slide_left", enter_dur=0.35),
+        Item(counter, brand.width - brand.margin - counter.width, header + px(10), start=0.08, enter="fade"),
+    ]
+    title = _text_item(brand, scene["title"], max(15, px(72)), brand.text, header + emblem.height + px(20), 0.16)
+    items.append(title)
+    top = max(int(brand.height * 0.262), int(_below(title, px(25))))
+    height = ((int(brand.height * 0.78) - top) // 2) * 2
+    width = width // 2 * 2
+    if min(width, height) < 2:
+        raise StoryboardError("формат кадра слишком мал для фотодневника")
+    asset = scene["asset"]
+    path = Path(asset["path"])
+    if not path.is_absolute():
+        path = assets / path
+    radius = max(4, px(24))
+    media_args = {
+        "start": 0.18, "enter": "fade_up", "enter_dur": 0.38, "distance": px(36),
+        "path": str(path), "box": (width, height), "fit": "contain", "background": brand.panel, "radius": radius,
+        "soft_matte": True,
+    }
+    if asset["kind"] == "photo":
+        media = PhotoItem(None, brand.margin, top, pan_duration=scene["duration"], zoom=0.085, **media_args)
+    elif asset["kind"] == "video":
+        media = VideoItem(None, brand.margin, top, fps=brand.fps, clip_len=float(asset["len"]), **media_args)
+    else:
+        raise StoryboardError("в фотодневнике нужен кадр фото или видео")
+    items.append(media)
+    stroke = max(1, px(3))
+    frame = static(rounded_rect(
+        width + 2 * stroke, height + 2 * stroke, radius + stroke, (0, 0, 0, 0), brand.accent + (190,), stroke,
+    ))
+    items.append(Item(frame, brand.margin - stroke, top - stroke, start=0.18, enter="fade_up", enter_dur=0.38, distance=px(36)))
+    y = top + height + px(38)
+    metadata = "  ·  ".join(value for value in (scene["badge"], scene.get("date")) if value)
+    items.append(_text_item(brand, metadata, max(11, px(28)), brand.accent2, y, 0.55, enter="fade"))
+    if scene.get("subtitle"):
+        items.append(_text_item(brand, scene["subtitle"], max(13, px(40)), brand.text, y + px(56), 0.72))
+    return items
+
+
 BUILDERS = {
     "title": build_title,
     "list": build_list,
@@ -277,6 +330,7 @@ BUILDERS = {
     "stat": build_stat,
     "outro": build_outro,
     "clip": build_clip,
+    "album_item": build_album_item,
 }
 
 

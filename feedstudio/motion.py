@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import numpy as np
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 RS = getattr(Image, "Resampling", Image)  # Pillow 9.0 на хосте студии и Pillow 10+ локально
 
@@ -642,6 +642,9 @@ class VideoItem(Item):
     fps: int = 30
     speed: float = 1.0
     radius: int = 28
+    fit: str = "cover"
+    soft_matte: bool = False
+    background: Color = (24, 26, 33)
     _files: Optional[List[str]] = None
     _mask: Optional[Image.Image] = None
 
@@ -649,26 +652,44 @@ class VideoItem(Item):
         if self._files is not None:
             return self._files
         import hashlib
-        import os
         import tempfile
 
-        key = f"{os.path.abspath(self.path)}|{os.path.getsize(self.path)}|{self.clip_start}|{self.clip_len}|{self.box}|{self.fps}"
+        path = Path(self.path).resolve()
+        stat = path.stat()
+        key = (f"{path}|{stat.st_size}|{stat.st_mtime_ns}|{self.clip_start}|{self.clip_len}|"
+               f"{self.box}|{self.fps}|{self.fit}|{self.background}|{self.soft_matte}")
         root = Path(tempfile.gettempdir()) / "feedstudio_clips"
         target = root / hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
         if not target.exists():
             root.mkdir(parents=True, exist_ok=True)
             work = Path(tempfile.mkdtemp(prefix="tmp_", dir=root))
             width, height = self.box
-            vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={self.fps}"
-            subprocess.run(
-                [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(self.clip_start), "-t", str(self.clip_len),
-                 "-i", self.path, "-an", "-vf", vf, "-q:v", "3", str(work / "f_%05d.jpg")],
-                check=True,
-                stdin=subprocess.DEVNULL,
-            )
+            if self.fit == "contain" and self.soft_matte:
+                radius = max(1, min(22, width // 8, height // 8))
+                vf = (f"split[scene][matte];[matte]scale={width}:{height}:force_original_aspect_ratio=increase,"
+                      f"crop={width}:{height},boxblur={radius}:1,eq=brightness=-0.16:saturation=0.72[blur];"
+                      f"[scene]scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2[fit];"
+                      f"[blur][fit]overlay=(W-w)/2:(H-h)/2,setsar=1,fps={self.fps}")
+            elif self.fit == "contain":
+                matte = "0x{:02x}{:02x}{:02x}".format(*self.background)
+                vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                      f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={matte},setsar=1,fps={self.fps}")
+            else:
+                vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={self.fps}"
             try:
-                work.rename(target)
-            except OSError:  # другой процесс успел первым — берём его кадры
+                subprocess.run(
+                    ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(self.clip_start), "-t", str(self.clip_len),
+                     "-i", str(path), "-map", "0:v:0", "-an", "-vf", vf, "-q:v", "3", str(work / "f_%05d.jpg")],
+                    check=True, stdin=subprocess.DEVNULL, timeout=90,
+                )
+                if not any(work.glob("f_*.jpg")):
+                    raise ValueError(f"в отрезке нет кадров: {path.name}")
+                try:
+                    work.rename(target)
+                except OSError:
+                    if not target.exists():
+                        raise
+            finally:
                 shutil.rmtree(work, ignore_errors=True)
         self._files = sorted(str(p) for p in target.glob("f_*.jpg"))
         mask = Image.new("L", (self.box[0] * 3, self.box[1] * 3), 0)
@@ -681,7 +702,8 @@ class VideoItem(Item):
         if not files:
             return None
         index = min(len(files) - 1, max(0, int((t - self.start) * self.fps * self.speed)))
-        frame = Image.open(files[index]).convert("RGBA")
+        with Image.open(files[index]) as source:
+            frame = source.convert("RGBA")
         if frame.size != self.box:  # кодек мог округлить нечётную сторону
             frame = frame.resize(self.box, RS.BILINEAR)
         frame.putalpha(self._mask)
@@ -698,19 +720,31 @@ class PhotoItem(Item):
     pan_duration: float = 5.0
     radius: int = 28
     background: Color = (24, 26, 33)
+    fit: str = "cover"
+    soft_matte: bool = False
+    _matte: Optional[Image.Image] = None
     _base: Optional[Image.Image] = None
     _mask: Optional[Image.Image] = None
 
     def _load(self) -> Image.Image:
         if self._base is None:
-            source = Image.open(self.path)
-            source = source.convert("RGBA")
+            with Image.open(self.path) as image:
+                source = ImageOps.exif_transpose(image).convert("RGBA")
             width, height = self.box
-            cover = max(width * (1 + self.zoom) / source.width, height * (1 + self.zoom) / source.height)
-            source = source.resize((max(1, int(source.width * cover)), max(1, int(source.height * cover))), RS.LANCZOS)
-            base = Image.new("RGBA", source.size, self.background + (255,))
-            base.alpha_composite(source)
-            self._base = base.convert("RGB")
+            if self.fit == "contain":
+                self._base = ImageOps.contain(source, self.box, RS.LANCZOS)
+                if self.soft_matte:
+                    blur = ImageOps.fit(source, self.box, RS.BILINEAR).filter(ImageFilter.GaussianBlur(24))
+                    solid = Image.new("RGBA", self.box, self.background + (255,))
+                    # Прозрачные края исходника не превращаются в прозрачные куски рамки.
+                    composite(solid, blur, 0, 0, alpha=0.46)
+                    self._matte = solid
+            else:
+                cover = max(width * (1 + self.zoom) / source.width, height * (1 + self.zoom) / source.height)
+                source = source.resize((max(1, int(source.width * cover)), max(1, int(source.height * cover))), RS.LANCZOS)
+                base = Image.new("RGBA", source.size, self.background + (255,))
+                base.alpha_composite(source)
+                self._base = base.convert("RGB")
             mask = Image.new("L", (width * 3, height * 3), 0)
             ImageDraw.Draw(mask).rounded_rectangle((0, 0, mask.width - 1, mask.height - 1), radius=self.radius * 3, fill=255)
             self._mask = mask.resize(self.box, RS.LANCZOS)
@@ -720,6 +754,13 @@ class PhotoItem(Item):
         base = self._load()
         width, height = self.box
         p = ease_in_out_cubic(phase(t, self.start, self.pan_duration))
+        if self.fit == "contain":
+            scale = 1 - min(0.12, max(0, self.zoom)) * (1 - p)
+            image = base.resize((max(1, int(base.width * scale)), max(1, int(base.height * scale))), RS.BILINEAR)
+            view = self._matte.copy() if self._matte else Image.new("RGBA", self.box, self.background + (255,))
+            view.alpha_composite(image, ((width - image.width) // 2, (height - image.height) // 2))
+            view.putalpha(self._mask)
+            return view
         scale = 1 + self.zoom * p
         crop_w, crop_h = base.width / scale, base.height / scale
         crop_w, crop_h = min(crop_w, base.width), min(crop_h, base.height)

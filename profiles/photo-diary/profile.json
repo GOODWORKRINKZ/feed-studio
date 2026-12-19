@@ -1,0 +1,26 @@
+{
+  "id": "photo-diary",
+  "title": "Свет и форма",
+  "language": "ru",
+  "brand": "brand.json",
+  "schedule": {
+    "timezone": "UTC+00:00",
+    "slots": [
+      {
+        "day": "sat",
+        "time": "11:00",
+        "format": "media"
+      }
+    ]
+  },
+  "gate": {
+    "mode": "button"
+  },
+  "sources": [],
+  "editorial": {
+    "album": {
+      "label": "ФОТОДНЕВНИК"
+    },
+    "theme": "neon"
+  }
+}

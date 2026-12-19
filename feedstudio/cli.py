@@ -2,6 +2,7 @@
 
     python -m feedstudio.cli render board.json out.mp4 --brand brand.json --assets DIR [--music track.mp3] [--workers 4]
     python -m feedstudio.cli frame  board.json out.png --brand brand.json --assets DIR --at 12.5
+    python -m feedstudio.cli album  --profile P --folder DIR --out board.json [--caption-out post.html]
     python -m feedstudio.cli story  --profile P --since S --until U --out board.json [--media DIR] [--ledger L] [--write]
                                     (код 3 — сюжета нет, слот пропускается)
 
@@ -19,10 +20,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
-from . import digest, editorial, ledger, library, motion, profile, sources, storyboard, themes, writer
+from . import album, digest, editorial, ledger, library, motion, profile, sources, storyboard, themes, writer
 from .events import Event, parse_time
+from .sources import folder
 
 ROOT = Path(__file__).resolve().parent.parent
 NOTHING_TO_SHOW = 3  # код выхода story: в ленте нет сюжета с находками — слот пропускается без черновика
@@ -180,6 +183,44 @@ def _events(prof, args, since, until):
     if args.events:
         Path(args.events).write_text("".join(json.dumps(e.to_json(), ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
     return events
+
+
+def cmd_album(args) -> int:
+    """Только папки и файлы: раскадровка/подпись без сети, GitHub или модели."""
+    try:
+        prof = profile.load_profile(args.profile)
+        since = parse_time(args.since) if args.since else datetime.min.replace(tzinfo=timezone.utc)
+        until = parse_time(args.until) if args.until else datetime.now(timezone.utc)
+        if since > until:
+            raise ValueError("начало окна позже конца")
+        specs = ([{"path": str(path.resolve())} for path in args.folder] if args.folder
+                 else [item for item in prof.sources if item.get("type") == "folder"])
+        if not specs:
+            raise ValueError("укажи --folder или источник folder в профиле")
+        events = []
+        for spec in specs:
+            path = (prof.root / spec["path"]).resolve()
+            if not path.is_dir():
+                raise ValueError(f"папка медиа не найдена: {path}")
+            events.extend(folder.collect({**spec, "path": str(path), "timeless": False}, since, until))
+        board, skipped = album.make_board(prof, events, limit=args.limit, title=args.title, theme=args.theme)
+        if args.caption_out and args.out.resolve() == args.caption_out.resolve():
+            raise ValueError("раскадровка и подпись должны быть разными файлами")
+    except album.NoMedia as exc:
+        print(f"фотодневник: {exc}", file=sys.stderr)
+        return NOTHING_TO_SHOW
+    except (OSError, ValueError) as exc:
+        print(f"фотодневник: {exc}", file=sys.stderr)
+        return 1
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(board, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if args.caption_out:
+        args.caption_out.parent.mkdir(parents=True, exist_ok=True)
+        args.caption_out.write_text(board["caption"] + "\n", encoding="utf-8")
+    for item in skipped:
+        print(f"пропущено {item['path']}: {item['reason']}", file=sys.stderr)
+    print(f"фотодневник: {len(board['scenes'])} карточек, тема {board['theme']}, черновик {args.out}")
+    return 0
 
 
 def cmd_story(args) -> int:
@@ -342,6 +383,16 @@ def main(argv=None) -> int:
     d.add_argument("--write", action="store_true", help="тексты переписывает модель из профиля (writer), код проверяет")
     d.add_argument("--media", type=Path, help="корень медиатеки: сцены сюжетов на настоящих клипах, где они есть")
     d.add_argument("--ledger", type=Path, help="журнал показанного: клипы, которые уже уходили, не повторяются")
+    a = sub.add_parser("album", help="папка фото и видео -> локальный черновик фотодневника")
+    a.add_argument("--profile", type=Path, required=True)
+    a.add_argument("--folder", type=Path, action="append", help="исходная папка; без неё читаются folder-источники профиля")
+    a.add_argument("--out", type=Path, required=True)
+    a.add_argument("--caption-out", type=Path, help="ещё записать подпись отдельно (HTML)")
+    a.add_argument("--since", default="", help="начало окна по времени файлов (ISO)")
+    a.add_argument("--until", default="", help="конец окна по времени файлов (ISO)")
+    a.add_argument("--limit", type=int, default=6, help="максимум последних читаемых файлов")
+    a.add_argument("--title", default="")
+    a.add_argument("--theme", default="", choices=tuple(themes.THEMES))
     s = sub.add_parser("story", help="лента -> сильнейший непоказанный сюжет -> раскадровка сюжетного поста")
     s.add_argument("--profile", type=Path, required=True)
     s.add_argument("--since", required=True)
@@ -381,7 +432,7 @@ def main(argv=None) -> int:
     commands = {
         "library-check": cmd_library_check, "library-scan": cmd_library_scan, "library-set": cmd_library_set,
         "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story,
-        "ledger": cmd_ledger,
+        "ledger": cmd_ledger, "album": cmd_album,
     }
     return commands[args.command](args)
 
