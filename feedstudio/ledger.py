@@ -64,11 +64,20 @@ def covered(entries: List[dict], now: datetime) -> Dict[str, float]:
     return penalty
 
 
+def clip_times(entries: List[dict], now: datetime, days: int = 21) -> Dict[str, datetime]:
+    """Когда каждый клип последний раз публиковался за `days` суток: по этому времени строится очередь повторов."""
+    latest: Dict[str, datetime] = {}
+    for at, entry in _past(entries, now):
+        if entry["status"] != "published" or now - at > timedelta(days=days):
+            continue
+        for clip in entry.get("clips", []):
+            if clip not in latest or at > latest[clip]:
+                latest[clip] = at
+    return latest
+
+
 def used_clips(entries: List[dict], now: datetime, days: int = 21) -> Set[str]:
-    return {
-        clip for at, entry in _past(entries, now) if entry["status"] == "published" and now - at <= timedelta(days=days)
-        for clip in entry.get("clips", [])
-    }
+    return set(clip_times(entries, now, days))
 
 
 def add(path: Path, board: dict, kind: str, now: datetime = None, status: str = "delivered") -> dict:

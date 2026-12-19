@@ -1,7 +1,7 @@
 """Ролик из папки съёмки: кадр на весь экран, слова профиля, финал с контактом — без сети и модели."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -120,6 +120,77 @@ def test_reel_refuses_words_the_profile_forbids_and_unknown_clips(tmp_path, dura
         reel.parse_pick(["a.mp4@скоро"])
     with pytest.raises(reel.NoMedia):
         reel.make_board(prof, [])
+
+
+def test_reel_takes_fresh_clips_first_and_repeats_the_oldest_when_the_library_runs_out(tmp_path, durations):
+    names = ["a.mp4", "b.mp4", "c.mp4", "d.mp4"]
+    durations.update({name: 12.0 for name in names})
+    events = [_video_event(tmp_path, name) for name in names]
+    prof = profile.load_profile(PROFILE)
+    week_ago, yesterday = NOW - timedelta(days=7), NOW - timedelta(days=1)
+    board, _ = reel.make_board(prof, events, count=2, used={"a.mp4": yesterday, "b.mp4": week_ago})
+    assert board["clips"] == ["c.mp4", "d.mp4"] and board["repeats"] == []
+    # свежих не хватает — ролик всё равно собирается; первым повторяется тот, что выходил давнее
+    board, _ = reel.make_board(prof, events, count=3, used={"a.mp4": yesterday, "b.mp4": week_ago, "c.mp4": yesterday})
+    assert board["clips"] == ["d.mp4", "b.mp4", "a.mp4"] and board["repeats"] == ["b.mp4", "a.mp4"]
+    # названные человеком клипы журнал не переставляет, но повтор виден
+    named, _ = reel.make_board(prof, events, pick=reel.parse_pick(["a.mp4", "d.mp4"]), used={"a.mp4": yesterday})
+    assert named["clips"] == ["a.mp4", "d.mp4"] and named["repeats"] == ["a.mp4"]
+
+
+def test_reel_window_moves_with_the_issue_key_and_stays_inside_the_recording(tmp_path, durations):
+    durations.update({"long.mp4": 40.0})
+    events = [_video_event(tmp_path, "long.mp4")]
+    prof = profile.load_profile(PROFILE)
+    plain, _ = reel.make_board(prof, events)
+    assert plain["scenes"][0]["asset"]["start"] == pytest.approx((40.0 - 4.4) * reel.WINDOW_AT, abs=0.01)
+    starts = set()
+    for week in range(46, 52):
+        board, _ = reel.make_board(prof, events, seed=f"2026-{week}")
+        again, _ = reel.make_board(prof, events, seed=f"2026-{week}")
+        asset = board["scenes"][0]["asset"]
+        assert asset == again["scenes"][0]["asset"]
+        low, high = reel.WINDOW_RANGE
+        assert (40.0 - asset["len"]) * low - 0.01 <= asset["start"] <= (40.0 - asset["len"]) * high + 0.01
+        starts.add(asset["start"])
+    assert len(starts) >= 5, "от выпуска к выпуску тот же файл показывает другое место"
+
+
+def test_reel_cli_follows_the_ledger_of_published_reels(tmp_path):
+    folder = tmp_path / "media"
+    folder.mkdir()
+    for name in ("a.png", "b.png", "c.png", "d.png"):
+        _png(folder / name)
+    journal = tmp_path / "ledger.json"
+    out = tmp_path / "out"
+
+    def issue(number: int) -> dict:
+        board = out / f"board{number}.json"
+        assert cli.main(["reel", "--profile", str(PROFILE), "--folder", str(folder), "--out", str(board),
+                         "--count", "2", "--ledger", str(journal)]) == 0
+        return json.loads(board.read_text(encoding="utf-8"))
+
+    first = issue(1)
+    assert first["clips"] == ["a.png", "b.png"]
+    # черновик в личку ничего не занимает: следующий выпуск начинает с тех же файлов
+    assert cli.main(["ledger", "add", str(out / "board1.json"), "--ledger", str(journal)]) == 0
+    assert issue(2)["clips"] == ["a.png", "b.png"]
+    # подтверждённая публикация отправляет клипы в конец очереди
+    assert cli.main(["ledger", "add", str(out / "board1.json"), "--ledger", str(journal), "--status", "published"]) == 0
+    entry = json.loads(journal.read_text(encoding="utf-8"))["entries"][-1]
+    assert entry["kind"] == "reel" and entry["channel"] == "grishkoski" and entry["clips"] == ["a.png", "b.png"]
+    third = issue(3)
+    assert third["clips"] == ["c.png", "d.png"] and third["repeats"] == []
+    # журнал другого канала этому каналу не мешает
+    hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    foreign = {"entries": [{"at": hour_ago, "status": "published", "kind": "reel", "board": "x",
+                            "channel": "other", "clips": ["a.png", "b.png"]}]}
+    other_journal = tmp_path / "other.json"
+    other_journal.write_text(json.dumps(foreign), encoding="utf-8")
+    board = out / "board4.json"
+    assert cli.main(["reel", "--profile", str(PROFILE), "--folder", str(folder), "--out", str(board),
+                     "--count", "2", "--ledger", str(other_journal)]) == 0
+    assert json.loads(board.read_text(encoding="utf-8"))["clips"] == ["a.png", "b.png"]
 
 
 def test_reel_cli_reports_an_empty_folder_as_nothing_to_show(tmp_path):

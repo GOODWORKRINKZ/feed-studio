@@ -11,8 +11,9 @@ import hashlib
 import html
 import re
 import subprocess
+from datetime import datetime
 from pathlib import Path
-from typing import List, Optional, Sequence, Tuple
+from typing import List, Mapping, Optional, Sequence, Tuple
 
 from PIL import Image
 
@@ -29,6 +30,7 @@ MIN_VIDEO_SECONDS = 2.4  # короче — кадр мелькнёт и нич�
 CAPTION_LIMIT = 66  # подпись клипа — до трёх строк: длиннее закрывает съёмку
 FOOTAGE_CRF = 26  # съёмка детальнее графики: при 20 ролик вдвое тяжелее без видимой разницы (исходник — 720p из Telegram)
 WINDOW_AT = 0.38  # окно клипа — ближе к середине записи: начало съёмки с рук обычно самое слабое
+WINDOW_RANGE = (0.15, 0.75)  # с ключом выпуска окно гуляет по записи: тот же файл показывает другое место
 
 
 def _digest(*parts: str) -> str:
@@ -68,13 +70,19 @@ def _rotation(seed: str, what: str, size: int) -> int:
     return int(_digest(what, seed), 16) % size if seed and size else 0
 
 
-def _ordered(events: Sequence[Event], seed: str, pick: Sequence[Tuple[str, Optional[float]]]) -> List[Tuple[Event, Optional[float]]]:
+def _ordered(events: Sequence[Event], seed: str, pick: Sequence[Tuple[str, Optional[float]]],
+             used: Mapping[str, datetime]) -> List[Tuple[Event, Optional[float]]]:
     """Порядок клипов: названный человеком, по имени файла или перестановка по ключу выпуска.
 
-    Та же папка и тот же ключ дают тот же ролик."""
+    Та же папка, тот же ключ и тот же журнал дают тот же ролик. Файлы, которые недавно публиковались,
+    идут после свежих — раньше тот, что выходил давнее: маленькая медиатека ходит по кругу, а не по первым файлам."""
     media = [event for event in events if event.kind in ("photo", "video") and event.media]
     if not pick:
-        return [(event, None) for event in sorted(media, key=lambda event: (_digest(seed, event.id) if seed else "", event.id))]
+        def place(event: Event):
+            shown = used.get(Path(event.media[0]).name)
+            return (shown is not None, shown.timestamp() if shown else 0.0, _digest(seed, event.id) if seed else "", event.id)
+
+        return [(event, None) for event in sorted(media, key=place)]
     ordered = []
     for name, start in pick:
         found = [event for event in media if _matches(event, name)]
@@ -84,7 +92,15 @@ def _ordered(events: Sequence[Event], seed: str, pick: Sequence[Tuple[str, Optio
     return ordered
 
 
-def _asset(event: Event, seconds: float, start: Optional[float]) -> dict:
+def _window_at(seed: str, name: str) -> float:
+    """Доля свободного хода, с которой начинается окно: без ключа — одна и та же, с ключом — своя у каждого выпуска."""
+    if not seed:
+        return WINDOW_AT
+    low, high = WINDOW_RANGE
+    return low + (high - low) * (int(_digest("window", seed, name)[:8], 16) / 0xFFFFFFFF)
+
+
+def _asset(event: Event, seconds: float, start: Optional[float], seed: str = "") -> dict:
     path = Path(event.media[0]).resolve(strict=True)
     if event.kind == "photo":
         with Image.open(path) as photo:
@@ -95,7 +111,7 @@ def _asset(event: Event, seconds: float, start: Optional[float]) -> dict:
         raise ValueError(f"видео короче {MIN_VIDEO_SECONDS:g} с")
     length = int(min(seconds, duration) * 100) / 100
     latest = max(0.0, duration - length)
-    begin = latest * WINDOW_AT if start is None else min(start, latest)
+    begin = latest * _window_at(seed, path.name) if start is None else min(start, latest)
     return {"kind": "video", "path": str(path), "start": round(begin, 2), "len": length}
 
 
@@ -117,8 +133,11 @@ def _post_caption(title: str, lines: Sequence[str], footer: str, tags: Sequence[
 
 
 def make_board(profile, events: Sequence[Event], count: int = 4, title: str = "", theme: str = "", seed: str = "",
-               pick: Sequence[Tuple[str, Optional[float]]] = ()) -> tuple:
-    """Раскадровка ролика и список пропущенных файлов. Слова — подпись файла или `editorial.reel` профиля."""
+               pick: Sequence[Tuple[str, Optional[float]]] = (), used: Optional[Mapping[str, datetime]] = None) -> tuple:
+    """Раскадровка ролика и список пропущенных файлов. Слова — подпись файла или `editorial.reel` профиля.
+
+    `used` — имя файла -> когда он последний раз публиковался (`ledger.clip_times`): такие клипы берутся,
+    только когда свежих не хватает, и перечисляются в `repeats` раскадровки."""
     if not 1 <= count <= MAX_CLIPS:
         raise ValueError(f"клипов в ролике — от 1 до {MAX_CLIPS}")
     if len(pick) > MAX_CLIPS:
@@ -129,7 +148,8 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
     points = [item for item in settings.get("points", []) if item]
     shift = _rotation(seed, "points", len(points))
     chosen, skipped, seen = [], [], set()
-    for event, start in _ordered(events, seed, pick):
+    used = dict(used or {})
+    for event, start in _ordered(events, seed, pick, used):
         try:
             path = Path(event.media[0]).resolve(strict=True)
             if path in seen:
@@ -141,7 +161,7 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
             else:
                 words = own or (points[(shift + len(chosen) - 1) % len(points)] if points else "")
                 base = _reading_seconds(words, CLIP_SECONDS)
-            chosen.append((event, _asset(event, base, start), words))
+            chosen.append((event, _asset(event, base, start, seed), words))
         except (Image.DecompressionBombError, OSError, ValueError, subprocess.SubprocessError) as exc:
             if pick:
                 raise ValueError(f"клип {Path(event.media[0]).name}: {exc}") from exc
@@ -180,7 +200,8 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
     scenes.append({"type": "outro", "duration": float(outro.pop("duration", OUTRO_SECONDS)), **outro})
     board = {
         "id": board_id, "kind": "reel", "channel": profile.id, "theme": selected_theme, "preview_only": True,
-        "crf": FOOTAGE_CRF, "title": headline, "clips": names, "scenes": scenes,
+        "crf": FOOTAGE_CRF, "title": headline, "clips": names, "repeats": [name for name in names if name in used],
+        "scenes": scenes,
         "caption": _post_caption(headline, [words for _, _, words in chosen], settings.get("caption_footer", ""),
                                  settings.get("tags", [])),
     }

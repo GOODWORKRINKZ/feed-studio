@@ -274,8 +274,9 @@ def cmd_reel(args) -> int:
                 raise ValueError(f"папка медиа не найдена: {path}")
             events.extend(folder.collect({**spec, "path": str(path), "timeless": True}, now, now))
         picked = reel.parse_pick([item for item in args.pick.split(",") if item.strip()])
+        used = ledger.clip_times(ledger.load(args.ledger, channel=prof.id), now) if args.ledger else {}
         board, skipped = reel.make_board(prof, events, count=args.count, title=args.title, theme=args.theme,
-                                         seed=args.seed, pick=picked)
+                                         seed=args.seed, pick=picked, used=used)
         if args.caption_out and args.out.resolve() == args.caption_out.resolve():
             raise ValueError("раскадровка и подпись должны быть разными файлами")
     except album.NoMedia as exc:
@@ -297,6 +298,8 @@ def cmd_reel(args) -> int:
         asset = scene["asset"]
         window = f"{asset['start']:.2f}+{asset['len']:.2f} с" if asset["kind"] == "video" else "фото"
         print(f"  {Path(asset['path']).name}: {window} | {scene.get('title') or scene.get('caption') or 'без подписи'}")
+    if board["repeats"]:
+        print(f"повтор (свежих клипов не хватило): {', '.join(board['repeats'])}")
     return 0
 
 
@@ -476,7 +479,8 @@ def main(argv=None) -> int:
     r.add_argument("--caption-out", type=Path, help="ещё записать подпись отдельно (HTML)")
     r.add_argument("--count", type=int, default=4, help="сколько клипов взять, если они не названы в --pick")
     r.add_argument("--pick", default="", help="клипы по порядку через запятую; «имя@секунды» — с какого места брать окно")
-    r.add_argument("--seed", default="", help="ключ выпуска: меняет порядок клипов, заголовок и подписи из профиля")
+    r.add_argument("--seed", default="", help="ключ выпуска: меняет порядок клипов, окна, заголовок и подписи из профиля")
+    r.add_argument("--ledger", type=Path, help="журнал показанного: недавно опубликованные клипы идут после свежих")
     r.add_argument("--title", default="")
     r.add_argument("--theme", default="", choices=("",) + tuple(themes.THEMES))
     s = sub.add_parser("story", help="лента -> сильнейший непоказанный сюжет -> раскадровка сюжетного поста")
@@ -493,7 +497,7 @@ def main(argv=None) -> int:
     g.add_argument("action", choices=["add"])
     g.add_argument("board", type=Path)
     g.add_argument("--ledger", type=Path, required=True)
-    g.add_argument("--kind", choices=["story", "digest"], default="")
+    g.add_argument("--kind", choices=["story", "digest", "reel", "album"], default="")
     g.add_argument("--status", choices=ledger.STATUSES, default="delivered", help="published — только после подтверждения канала")
     lc = sub.add_parser("library-check", help="контрольный лист медиатеки: начало и конец каждого клипа")
     lc.add_argument("--profile", type=Path, required=True)
