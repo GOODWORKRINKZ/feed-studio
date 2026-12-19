@@ -109,17 +109,23 @@ def _save_local(root: Path, items: List[dict]) -> None:
 
 def windows(duration: float, cuts: Sequence[float], length: float = 6.0, count: int = 3,
             margin: float = 0.4, shortest: float = 3.0) -> List[Tuple[float, float]]:
-    """Окна клипов (начало, длина) внутри планов между сменами сцен: самые длинные планы, по времени.
-    Окно не пересекает склейку — в кадре один план; короче `shortest` план не берётся."""
-    bounds = [0.0] + sorted(c for c in cuts if 0.0 < c < duration) + [duration]
+    """Окна клипов (начало, длина) внутри планов между сменами: окно не пересекает склейку или смену
+    субтитра — в кадре одна глава. Длинный план (запись шлема без склеек) даёт несколько окон через
+    равные промежутки; из всех окон берутся `count`, разнесённых по ролику. Короче `shortest` план не берётся."""
+    bounds = [0.0] + sorted({round(c, 2) for c in cuts if 0.0 < c < duration}) + [duration]
     plans = [(a + margin, b - margin) for a, b in zip(bounds, bounds[1:]) if b - a - 2 * margin >= shortest]
-    picked = sorted(plans, key=lambda plan: plan[1] - plan[0], reverse=True)[:count]
-    out = []
-    for start, end in sorted(picked):
+    candidates = []
+    for start, end in plans:
         span = end - start
-        offset = max(0.0, (span - length) / 2)  # середина плана: начало и конец часто — переход камеры
-        out.append((round(start + offset, 2), round(min(length, span), 2)))
-    return out
+        pieces = max(1, int(span // (2 * length)))
+        step = span / pieces
+        for piece in range(pieces):
+            offset = max(0.0, (step - length) / 2)  # середина куска: начало и конец часто — переход камеры
+            candidates.append((round(start + piece * step + offset, 2), round(min(length, step), 2)))
+    if len(candidates) > count:
+        picks = [round(i * (len(candidates) - 1) / (count - 1)) for i in range(count)] if count > 1 else [len(candidates) // 2]
+        candidates = [candidates[i] for i in sorted(set(picks))]
+    return candidates
 
 
 def _probe(path: Path) -> Tuple[float, str]:
@@ -140,6 +146,34 @@ def scene_cuts(path: Path, threshold: float = 0.3) -> List[float]:
         capture_output=True, text=True, stdin=subprocess.DEVNULL,
     )
     return [float(match) for match in re.findall(r"pts_time:([0-9.]+)", proc.stderr)]
+
+
+def subtitle_changes(path: Path, fps: float = 4.0, strip: float = 0.24) -> List[float]:
+    """Смены субтитров (низ кадра): в смонтированной записи глава кончается сменой подписи, а склейки
+    может и не быть — камера шлема плывёт. Скачок разницы нижней полосы между соседними кадрами."""
+    import numpy as np
+
+    width, height = 160, 24
+    proc = subprocess.run(
+        [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-an",
+         "-vf", f"fps={fps},crop=iw:ih*{strip}:0:ih*{1 - strip},scale={width}:{height},format=gray",
+         "-f", "rawvideo", "-"], capture_output=True, stdin=subprocess.DEVNULL,
+    )
+    frames = np.frombuffer(proc.stdout, dtype=np.uint8)
+    count = frames.size // (width * height)
+    if count < 3:
+        return []
+    frames = frames[: count * width * height].reshape(count, height, width).astype(np.int16)
+    diffs = np.abs(np.diff(frames, axis=0)).mean(axis=(1, 2))
+    limit = max(6.0, float(np.median(diffs)) * 4)
+    peaks = [index for index in range(len(diffs)) if diffs[index] > limit
+             and diffs[index] >= diffs[max(0, index - 1)] and diffs[index] >= diffs[min(len(diffs) - 1, index + 1)]]
+    return [round((index + 1) / fps, 2) for index in peaks]
+
+
+def plan_cuts(path: Path) -> List[float]:
+    """Границы планов: склейки и смены субтитров."""
+    return sorted(scene_cuts(path) + subtitle_changes(path))
 
 
 def shot_date(path: Path, meta_date: str = "") -> str:
@@ -164,13 +198,15 @@ def _slug(path: Path) -> str:
 
 
 def scan(root: Path, folders: Sequence[str], topics: Sequence = (), caption: str = "", known: Sequence[Clip] = (),
-         length: float = 6.0, count: int = 3, cuts=scene_cuts, probe=_probe) -> List[dict]:
+         length: float = 6.0, count: int = 3, cuts=None, probe=None) -> List[dict]:
     """Новые видео в папках медиатеки -> клипы `privacy: check` в `<медиатека>/library.json`.
 
     Видео, у которых уже есть клипы (по файлу), пропускаются. Подпись (`caption`) — заголовок клипа
     и темы по словам профиля; без подписи заголовок — пустой: писателю нечего пересказать, клип ждёт
     человека вместе с приватностью."""
     root = Path(root)
+    cuts = cuts or plan_cuts
+    probe = probe or _probe
     local = _items(local_path(root))
     taken_files = {clip.file for clip in known} | {item["file"] for item in local}
     taken_ids = {clip.id for clip in known} | {item["id"] for item in local}

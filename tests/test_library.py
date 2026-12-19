@@ -24,6 +24,9 @@ def test_windows_stay_inside_plans_and_prefer_long_ones():
     assert library.windows(12.0, [4.0, 8.0], length=6.0) == [(0.4, 3.2), (4.4, 3.2), (8.4, 3.2)]
     assert library.windows(20.0, [], length=6.0) == [(7.0, 6.0)], "без склеек — середина длинного плана"
     assert library.windows(10.0, [1.0, 2.0, 9.5], length=6.0, count=1) == [(2.75, 6.0)], "короткие планы не берутся"
+    long_take = library.windows(120.0, [], length=6.0, count=3)
+    assert len(long_take) == 3 and long_take[0][0] < 15 and 50 < long_take[1][0] < 70 and long_take[2][0] > 100, \
+        "запись шлема без склеек — окна в начале, середине и конце"
 
 
 def test_scan_adds_check_clips_once_then_human_decides(tmp_path):
@@ -68,3 +71,16 @@ def test_scene_cuts_find_a_hard_cut(tmp_path):
                     "-pix_fmt", "yuv420p", str(video)], check=True)
     cuts = library.scene_cuts(video)
     assert len(cuts) == 1 and abs(cuts[0] - 2.0) < 0.25
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="нет ffmpeg")
+def test_subtitle_change_is_a_chapter_boundary_without_a_cut(tmp_path):
+    """Камера та же, меняется только подпись внизу — это граница главы (запись шлема с субтитрами)."""
+    video = tmp_path / "subtitles.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=gray:s=320x180:d=6:r=10",
+                    "-vf", "drawbox=x=20:y=150:w=280:h=20:color=white:t=fill:enable='between(t,0,3)',"
+                           "drawbox=x=60:y=150:w=120:h=20:color=yellow:t=fill:enable='gte(t,3)'",
+                    "-pix_fmt", "yuv420p", str(video)], check=True)
+    assert library.scene_cuts(video) == [], "смена подписи — не склейка"
+    changes = library.subtitle_changes(video)
+    assert len(changes) == 1 and abs(changes[0] - 3.0) <= 0.3
