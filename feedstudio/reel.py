@@ -60,6 +60,29 @@ def parse_pick(values: Sequence[str]) -> List[Tuple[str, Optional[float]]]:
     return picked
 
 
+COPY_ABOUT_MAX = 400  # абзац поста под роликом: подпись Telegram к видео — до 1024 знаков вместе с тегами
+
+
+def parse_copy(data: Mapping) -> dict:
+    """Текст выпуска извне: {"title": …, "captions": {"файл": "подпись"}, "about": …}; всё по желанию, длины — как в кадре."""
+    if not isinstance(data, Mapping):
+        raise ValueError("текст выпуска — объект JSON")
+    title = " ".join(str(data.get("title") or "").split())
+    about = " ".join(str(data.get("about") or "").split())
+    raw = data.get("captions") or {}
+    if not isinstance(raw, Mapping):
+        raise ValueError("captions в тексте выпуска — объект «файл: подпись»")
+    captions = {str(name).strip(): " ".join(str(text).split()) for name, text in raw.items() if str(text).strip()}
+    if len(title) > 56:
+        raise ValueError(f"заголовок выпуска длиннее 56 знаков: «{title[:40]}…»")
+    long = [text for text in captions.values() if len(text) > CAPTION_LIMIT]
+    if long:
+        raise ValueError(f"подпись клипа длиннее {CAPTION_LIMIT} знаков: «{long[0][:40]}…»")
+    if len(about) > COPY_ABOUT_MAX:
+        raise ValueError(f"абзац поста длиннее {COPY_ABOUT_MAX} знаков")
+    return {"title": title, "captions": captions, "about": about}
+
+
 def _matches(event: Event, name: str) -> bool:
     wanted = name.replace("\\", "/")
     return event.id == f"folder:{wanted}" or Path(event.media[0]).name == wanted
@@ -148,22 +171,27 @@ def _post_caption(title: str, lines: Sequence[str], about: str, footer: str, tag
 
 
 def make_board(profile, events: Sequence[Event], count: int = 4, title: str = "", theme: str = "", seed: str = "",
-               pick: Sequence[Tuple[str, Optional[float]]] = (), used: Optional[Mapping[str, datetime]] = None) -> tuple:
+               pick: Sequence[Tuple[str, Optional[float]]] = (), used: Optional[Mapping[str, datetime]] = None,
+               copy: Optional[Mapping] = None) -> tuple:
     """Раскадровка ролика и список пропущенных файлов. Слова — подпись файла или `editorial.reel` профиля.
 
     `used` — имя файла -> когда он последний раз публиковался (`ledger.clip_times`): такие клипы берутся,
-    только когда свежих не хватает, и перечисляются в `repeats` раскадровки."""
+    только когда свежих не хватает, и перечисляются в `repeats` раскадровки.
+    `copy` — текст выпуска извне (`parse_copy`: заголовок, подписи клипов по имени файла, абзац поста): его
+    пишет редактор канала (модель студии), движок проверяет и ставит вместо подписей файла и слов профиля."""
     if not 1 <= count <= MAX_CLIPS:
         raise ValueError(f"клипов в ролике — от 1 до {MAX_CLIPS}")
     if len(pick) > MAX_CLIPS:
         raise ValueError(f"названо клипов больше {MAX_CLIPS}")
     settings = profile.editorial.get("reel", {})
+    copy = dict(copy or {})
+    captions = dict(copy.get("captions") or {})
     titles = [item for item in settings.get("titles", []) if item] or [profile.title]
-    headline = _shorten(title or titles[_rotation(seed, "title", len(titles))], 56)
+    headline = _shorten(copy.get("title") or title or titles[_rotation(seed, "title", len(titles))], 56)
     points = [item for item in settings.get("points", []) if item]
     shift = _rotation(seed, "points", len(points))
     abouts = [item for item in settings.get("about", []) if item]
-    about = abouts[_rotation(seed, "about", len(abouts))] if abouts else ""
+    about = copy.get("about") or (abouts[_rotation(seed, "about", len(abouts))] if abouts else "")
     chosen, skipped, seen = [], [], set()
     used = dict(used or {})
     for event, start in _ordered(events, seed, pick, used):
@@ -172,7 +200,8 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
             if path in seen:
                 continue
             seen.add(path)
-            own = _shorten(event.body, CAPTION_LIMIT) if event.body else ""
+            own = captions.get(path.name) or event.body
+            own = _shorten(own, CAPTION_LIMIT) if own else ""
             if not chosen:
                 words, base = own, _reading_seconds(headline + " " + own, HOOK_SECONDS)
             else:
@@ -190,6 +219,9 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
             break
     if not chosen:
         raise NoMedia("в папке нет фото или видео, из которых можно собрать ролик")
+    stray = sorted(set(captions) - {Path(asset["path"]).name for _, asset, _ in chosen})
+    if stray:
+        raise ValueError(f"в тексте выпуска подпись к клипу, которого нет в ролике: {stray[0]}")
     rules = checks.profile_rules(profile.editorial.get("forbidden_patterns", []))
     outro = dict(settings.get("outro") or {})
     for shown in [headline, *(words for _, _, words in chosen), outro.get("title", ""), outro.get("subtitle", ""),
@@ -222,6 +254,7 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
     board = {
         "id": board_id, "kind": "reel", "channel": profile.id, "theme": selected_theme, "preview_only": True,
         "crf": FOOTAGE_CRF, "title": headline, "clips": names, "repeats": [name for name in names if name in used],
+        "writer": "external" if copy else "profile",
         "scenes": scenes,
         "caption": _post_caption(headline, [words for _, _, words in chosen], about,
                                  settings.get("caption_footer", ""), settings.get("tags", [])),
