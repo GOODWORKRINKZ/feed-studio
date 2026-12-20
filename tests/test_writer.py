@@ -286,3 +286,27 @@ def test_report_names_what_the_second_attempt_fixed():
     assert report["attempts"] == 2 and any("stories[0].title" in item for item in report["fixed"])
     _board, clean = writer.rewrite(prof(), BOARD, call=lambda *_args: json.dumps(GOOD, ensure_ascii=False))
     assert clean == {"writer": "model", "attempts": 1}
+
+
+def test_a_title_that_starts_with_an_infinitive_goes_back_to_the_model():
+    """20.12: «Показывать, кого робот распознал» прошло проверку — это название задачи, а не предложение."""
+    for bad in ("Показывать, кого робот распознал", "Учиться поворачиваться к гостям", "Помочь оператору найти робота",
+                "Найти дорогу домой", "«Объезжать» людей по правой стороне"):
+        assert writer._starts_with_infinitive(bad), bad
+    for fine in ("Робот показывает, кого узнал", "Мостик показывает версии", "Память робота стала длиннее",
+                 "Пять новых голосов", "Двадцать минут без остановки", "Скорость выросла", "Сеть больше не падает",
+                 "Опять заработал звук", "Треть заездов без оператора", "Речь стала чище", ""):
+        assert not writer._starts_with_infinitive(fine), fine
+    infinitive = deepcopy(GOOD)
+    infinitive["stories"][0]["title"] = "Подъезжать к человеку и вставать лицом"
+    prompts = []
+
+    def call(prompt, config):
+        prompts.append(prompt)
+        return json.dumps(infinitive if len(prompts) == 1 else GOOD, ensure_ascii=False)
+
+    board, report = writer.rewrite(prof(), BOARD, call=call)
+    assert report["writer"] == "model" and report["attempts"] == 2
+    assert "законченное предложение" in prompts[0] and "глагол впереди" not in prompts[0]
+    assert "stories[0].title: заголовок начинается с инфинитива" in prompts[1]
+    assert board["scenes"][1]["title"] == "Робот подъезжает к человеку"
