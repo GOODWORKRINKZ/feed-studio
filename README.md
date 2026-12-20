@@ -186,7 +186,8 @@ python -m feedstudio.cli render /path/to/exports/board.json /path/to/exports/ree
 
 Новая папка `profiles/<id>/`:
 
-- `profile.json` — источники (`github`, `folder`, `jsonl`), расписание (дни, время, пояс, формат слота), гейт,
+- `profile.json` — источники (`github`, `folder`, `jsonl`; у `github` — `base`: влитые PR только в эту ветку),
+  расписание (дни, время, пояс, формат слота), гейт,
   редакция: аудитория, темы-сюжеты (области и слова), кухня, запреты (`forbidden_patterns`), разрешённая латиница,
   словарик для модели, теги, `digest`/`story` (подписи сцен, маскот, `where`/`where_mark`), `writer` (модель);
 - `brand.json` — шрифт, палитра, имя, @канал (цвета можно закрепить от тем: `locked`; LED-строку над прогрессом
