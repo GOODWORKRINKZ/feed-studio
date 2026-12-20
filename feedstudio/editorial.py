@@ -155,6 +155,9 @@ class Topic:
     chip: str
     scopes: List[str] = field(default_factory=list)
     words: List[str] = field(default_factory=list)
+    # Предмет правки, названный в заголовке («пин rob_box_dialog_core …»). Важнее областей коммита: пин ядра диалога
+    # приходит с областями контейнеров (`build(sound,vision)`), и по `vision` уходил в тему «лица».
+    subjects: List[str] = field(default_factory=list)
     weight: float = 1.0
     widget: Optional[str] = None
     mascot: Optional[str] = None
@@ -163,6 +166,10 @@ class Topic:
 
     def matches_scope(self, event: Event) -> bool:
         return any(scope in self.scopes for scope in event.scopes)
+
+    def matches_subject(self, event: Event) -> bool:
+        low = (event.subject or event.title or "").lower()
+        return any(item.lower() in low for item in self.subjects if item)
 
     def matches_words(self, event: Event) -> bool:
         low = f"{event.title} {event.body[:300]}".lower()
@@ -219,10 +226,12 @@ def _similar(a: str, b: str) -> bool:
 
 
 def assign(events: Iterable[Event], topics: Sequence[Topic]) -> Dict[str, List[Event]]:
+    """Тема события: предмет в заголовке (``subjects``), затем область коммита, затем слова — первая подходящая."""
     groups: Dict[str, List[Event]] = {topic.id: [] for topic in topics}
     groups["other"] = []
     for event in events:
-        topic = next((t for t in topics if t.matches_scope(event)), None)
+        topic = next((t for t in topics if t.matches_subject(event)), None)
+        topic = topic or next((t for t in topics if t.matches_scope(event)), None)
         topic = topic or next((t for t in topics if t.matches_words(event)), None)
         groups[topic.id if topic else "other"].append(event)
     return groups

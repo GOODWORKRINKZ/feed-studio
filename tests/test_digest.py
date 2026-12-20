@@ -46,6 +46,26 @@ def test_studio_changes_are_kitchen_for_the_robot_channel():
     assert not any(line.highlights for line in lines), "кухня студии — не находка для поста"
 
 
+def test_subject_named_in_the_title_beats_commit_scopes():
+    topics = [
+        editorial.Topic(id="faces", title="Лица", chip="ЛИЦА", scopes=["vision"]),
+        editorial.Topic(id="dialog", title="Диалог", chip="ДИАЛОГ", scopes=["dialog"], subjects=["Dialog_Core"]),
+    ]
+    groups = editorial.assign([ev("build(sound,vision): пин rob_box_dialog_core 0.7.1 → 0.7.2 - ход просьбы")], topics)
+    assert [event.id for event in groups["dialog"]] == ["e1"] and not groups["faces"]
+
+
+def test_core_pin_with_container_scopes_is_a_dialog_story():
+    """Пин ядра диалога приходит с областями контейнеров (`build(sound,vision)`) и по `vision` уходил в «Лица и клички»
+    (сухой прогон сюжета 20.12: «шаг озвучки в фразах вереницы» — сюжет-кандидат темы «лица»)."""
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    pin = ev("build(sound,vision): пин rob_box_dialog_core 0.7.184 → 0.7.185 - шаг озвучки в фразах поручений", 2, number=6359)
+    face = ev("feat(perception): кличка по делам и приметы человека в материале", 3, number=99)
+    groups = editorial.assign([pin, face], editorial.topics_from_profile(prof.editorial))
+    assert [event.id for event in groups["dialog"]] == ["e6359"]
+    assert [event.id for event in groups["faces"]] == ["e99"]
+
+
 def test_storylines_rank_fresh_features_and_skip_closed_issue_highlights():
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     events = [
