@@ -30,6 +30,22 @@ def test_pin_without_behaviour_is_kitchen_but_core_with_behaviour_is_not():
     assert not editorial.is_kitchen(ev("build(dialog): ядро 0.7.168 - «куда ещё» видит свободные места, экскурсия"), kitchen, [])
 
 
+def test_studio_changes_are_kitchen_for_the_robot_channel():
+    """PR студии контента — про ролики и посты, а не про робота (20.12: «смена сцен в роликах с музыкой — в долю такта»
+    шёл в сюжеты кандидатом темы «голос», «прогон — считать достигнутые цели» годился бы в «навигацию»)."""
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    kitchen_types = prof.editorial.get("kitchen_types", editorial.DEFAULT_KITCHEN_TYPES)
+    kitchen_scopes = prof.editorial.get("kitchen_scopes", ())
+    for title in (
+        "feat(studio): смена сцен в роликах с музыкой — в долю такта; пин движка e8357f3 (#6310)",
+        "fix(studio): прогон — считать достигнутые цели, а не поставленные; неудачный заход — не материал",
+    ):
+        assert editorial.is_kitchen(ev(title), kitchen_types, kitchen_scopes), title
+    assert not editorial.is_kitchen(ev("feat(voice): робот слышит «хватит» и молчит"), kitchen_types, kitchen_scopes)
+    lines = editorial.storylines([ev("feat(studio): смена сцен в роликах с музыкой — в долю такта", 1)], prof.editorial, UNTIL)
+    assert not any(line.highlights for line in lines), "кухня студии — не находка для поста"
+
+
 def test_storylines_rank_fresh_features_and_skip_closed_issue_highlights():
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     events = [

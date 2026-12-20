@@ -67,7 +67,8 @@
    "registry",
    "runbook",
    "tests",
-   "decisions"
+   "decisions",
+   "studio"
   ],
   "forbidden": [
    "номера PR и issue",
