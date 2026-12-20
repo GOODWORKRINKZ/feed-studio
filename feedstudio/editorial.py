@@ -290,8 +290,13 @@ def storylines(
                 return bool(_NEW_WORDS.match((e.subject or e.title).strip()))
             return e.type in FEATURE_TYPES or (e.type in kitchen_types and bool(_VERSION_HEAD.match(_REFS.sub("", e.subject or "").strip())))
 
-        # свежие новинки первыми; «главная ветка» (line.thread) пока только для отчёта — ссылки есть не у всех PR
-        features_first = sorted(candidates, key=lambda e: (not is_new(e), -e.at.timestamp()))
+        # Проверенная фраза (`event_copy`) первой: её вычитал человек, а заголовок пина ядра — список правок жаргоном
+        # («слова песни человека как есть, счёт гостей у разворота к людям»). Дальше свежие новинки первыми;
+        # «главная ветка» (line.thread) пока только для отчёта — ссылки есть не у всех PR.
+        def order(e: Event) -> tuple:
+            return not event_copy.get(e.id, {}).get("text"), not is_new(e), -e.at.timestamp()
+
+        features_first = sorted(candidates, key=order)
         for event in features_first:
             approved = event_copy.get(event.id, {}).get("text")
             phrase = approved or clean_subject(event.subject or event.title)

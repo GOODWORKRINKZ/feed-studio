@@ -79,6 +79,19 @@ def test_jargon_of_the_channel_does_not_lead_a_story():
     assert len(dialog.events) == 2, "событие с жаргоном остаётся в сюжете — не становится только его находкой"
 
 
+def test_a_proofread_phrase_leads_the_story_before_fresher_core_pins():
+    """Пины ядра теперь в теме «диалог» — и самый свежий из них вёл бы сюжет списком правок жаргоном. Фраза, которую
+    вычитал человек (`event_copy`), идёт первой."""
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    approved = ev("build(dialog): ядро 0.7.170 - разворот к людям открыт, экскурсия на нём", 30, number=6285)
+    pin = ev("build(sound,vision): пин rob_box_dialog_core 0.7.181 → 0.7.183 - слова песни человека как есть", 2,
+             number=6349)
+    copy = {approved.id: {"text": "На остановках экскурсии робот поворачивается к гостям"}}
+    lines = editorial.storylines([approved, pin], dict(prof.editorial, event_copy=copy), UNTIL)
+    dialog = next(line for line in lines if line.topic.id == "dialog")
+    assert dialog.highlights == ["На остановках экскурсии робот поворачивается к гостям", "Слова песни человека как есть"]
+
+
 def test_storylines_rank_fresh_features_and_skip_closed_issue_highlights():
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     events = [
