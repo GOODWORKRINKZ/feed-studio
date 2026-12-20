@@ -364,3 +364,32 @@ def test_folder_reel_renders_full_frame_clips_without_source_sound(tmp_path):
     with Image.open(frame) as second_frame:
         red, green, blue = second_frame.convert("RGB").getpixel((108, 192))
         assert blue > 150 and red < 90  # жёсткая склейка: сразу второй клип, без перехода
+
+
+def test_a_reel_never_repeats_a_caption(tmp_path, durations):
+    """#22: «Только склоны по уровню» на двух клипах подряд — 7 с одной плашки на разных кадрах."""
+    names = ["a.mp4", "b.mp4", "c.mp4", "d.mp4", "e.mp4"]
+    durations.update({name: 12.0 for name in names})
+    prof = profile.load_profile(PROFILE)
+    points = prof.editorial["reel"]["points"]
+    # своя подпись второго клипа — тот пункт, который по кругу достался бы третьему (как у выпуска 2026-W51)
+    events = [_video_event(tmp_path, name, caption=points[1] if name == "b.mp4" else "") for name in names]
+    board, _ = reel.make_board(prof, events, pick=reel.parse_pick(names), title="Занятие")
+    captions = [scene.get("caption", "") for scene in board["scenes"][:-1]]
+    assert captions[1] == points[1] and captions[2] == points[2], "пункт, уже бывший в ролике, — пропускаем"
+    shown = [caption for caption in captions if caption]
+    assert len(shown) == len(set(shown)), captions
+    # своя подпись клипа — как у соседа: вторая плашка подряд не нужна
+    twins = [_video_event(tmp_path, name, caption=points[0] if name in ("b.mp4", "c.mp4") else "") for name in names]
+    board, _ = reel.make_board(prof, twins, pick=reel.parse_pick(names), title="Занятие")
+    captions = [scene.get("caption", "") for scene in board["scenes"][:-1]]
+    assert captions[1] == points[0] and captions[2] == ""
+    assert board["caption"].count(points[0]) <= 1
+
+
+def test_points_run_out_and_the_clip_goes_without_a_caption():
+    points = ["раз", "два"]
+    assert reel._point(points, 0, avoid={"раз"}) == "два"
+    assert reel._point(points, 1, avoid=set()) == "два"
+    assert reel._point(points, 0, avoid={"раз", "два"}) == ""
+    assert reel._point([], 0) == ""
