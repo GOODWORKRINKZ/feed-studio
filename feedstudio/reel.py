@@ -13,7 +13,7 @@ import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
-from typing import List, Mapping, Optional, Sequence, Tuple
+from typing import Collection, List, Mapping, Optional, Sequence, Tuple
 
 from PIL import Image
 
@@ -92,6 +92,18 @@ def _ordered(events: Sequence[Event], seed: str, pick: Sequence[Tuple[str, Optio
     return ordered
 
 
+def _point(points: Sequence[str], index: int, avoid: Collection[str] = ()) -> str:
+    """Пункт профиля по кругу, которого в ролике ещё не было (#22: «Только склоны по уровню» дважды подряд).
+
+    Все пункты уже были — пусто: клип без плашки лучше повтора.
+    """
+    for step in range(len(points)):
+        candidate = points[(index + step) % len(points)]
+        if candidate not in avoid:
+            return candidate
+    return ""
+
+
 def _window_at(seed: str, name: str) -> float:
     """Доля свободного хода, с которой начинается окно: без ключа — одна и та же, с ключом — своя у каждого выпуска."""
     if not seed:
@@ -164,7 +176,10 @@ def make_board(profile, events: Sequence[Event], count: int = 4, title: str = ""
             if not chosen:
                 words, base = own, _reading_seconds(headline + " " + own, HOOK_SECONDS)
             else:
-                words = own or (points[(shift + len(chosen) - 1) % len(points)] if points else "")
+                shown = {item for _, _, item in chosen if item}
+                words = own or _point(points, shift + len(chosen) - 1, avoid=shown)
+                if words == chosen[-1][2]:
+                    words = ""  # своя подпись клипа — как у соседа: вторая такая же плашка подряд читается как повтор
                 base = _reading_seconds(words, CLIP_SECONDS)
             chosen.append((event, _asset(event, base, start, seed), words))
         except (Image.DecompressionBombError, OSError, ValueError, subprocess.SubprocessError) as exc:
