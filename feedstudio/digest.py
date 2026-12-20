@@ -268,8 +268,11 @@ def story_board(
     media_root: Optional[Path] = None,
     used_clips: Sequence[str] = (),
     theme: str = "",
+    board_id: str = "",
 ) -> Dict:
     """Сюжетный пост (вт/чт): клип или схема сразу, дополнительные кадры — только к тому же событию.
+
+    ``board_id`` — id раскадровки извне (ролик к посту студии): по нему чередуется оформление; пусто — по дате окна.
 
     График активности после сюжета — только по явной настройке профиля.
     """
@@ -281,7 +284,7 @@ def story_board(
         raise ValueError("в ленте нет сюжета с находками — сюжетного поста не будет")
     line = candidates[0]
     phrases = checks.clean_list(line.highlights, rules)
-    board_id = f"{profile.id}-story-{until:%Y-%m-%d}"
+    board_id = board_id or f"{profile.id}-story-{until:%Y-%m-%d}"
     allowed = profile.editorial.get("themes") or None
     chosen = theme or profile.editorial.get("theme") or themes.pick(board_id, allowed)
     topic_clips, claim_ids = _topic_clips(clips, line, phrases[:3], since, until, used_clips, media_root)

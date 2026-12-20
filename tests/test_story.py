@@ -221,3 +221,102 @@ def test_weekly_digest_puts_real_clips_into_story_scenes_without_repeats(tmp_pat
     assert all(len(scene["points"]) <= 2 and scene.get("where_mark") for scene in clip_scenes)
     plain = digest.weekly_board(prof, lines, [], SINCE, UNTIL)
     assert plain["clips"] == [] and not [scene for scene in plain["scenes"] if scene["type"] == "clip"]
+
+
+# --------------------------------------------------------------------------- issue #16: --only, --copy, --id
+
+PROFILE = ROOT / "profiles" / "robbox" / "profile.json"
+MINUTE = UNTIL - timedelta(minutes=1)
+
+
+def _minute_events(tmp_path):
+    """Два PR влиты в одну минуту: ролик к посту нужен про один из них."""
+    events = [
+        replace(ev("feat(nav): подъехать к человеку в кадре и встать к нему лицом", 0, 6164),
+                id="gh:krikz/rob_box_project:pr:6164", at=MINUTE),
+        replace(ev("feat(quest): приметы человека на карточке «кто перед роботом»", 0, 6166),
+                id="gh:krikz/rob_box_project:pr:6166", at=MINUTE),
+    ]
+    path = tmp_path / "events.jsonl"
+    path.write_text("".join(json.dumps(e.to_json(), ensure_ascii=False) + "\n" for e in events), encoding="utf-8")
+    return path
+
+
+def _story(tmp_path, *extra):
+    out = tmp_path / "board.json"
+    window = ["--since", (MINUTE - timedelta(seconds=60)).isoformat(), "--until", (MINUTE + timedelta(seconds=60)).isoformat()]
+    code = cli.main(["story", "--profile", str(PROFILE), *window, "--events", str(_minute_events(tmp_path)),
+                     "--out", str(out), *extra])
+    return code, (json.loads(out.read_text(encoding="utf-8")) if out.exists() else None)
+
+
+def test_only_keeps_the_requested_event_even_when_another_landed_the_same_minute(tmp_path):
+    code, board = _story(tmp_path, "--only", "gh:krikz/rob_box_project:pr:6166")
+    assert code == 0
+    ids = [item["id"] for item in board["scenes"][0]["findings"]]
+    assert ids == ["gh:krikz/rob_box_project:pr:6166"], "сюжет — только о заданном событии"
+
+
+def test_only_without_a_match_is_code_3_and_says_why(tmp_path, capsys):
+    code, board = _story(tmp_path, "--only", "gh:krikz/rob_box_project:pr:1")
+    assert code == cli.NOTHING_TO_SHOW and board is None
+    assert "в окне нет событий gh:krikz/rob_box_project:pr:1" in capsys.readouterr().out
+
+
+def test_copy_replaces_the_first_scene_without_the_writer_and_is_reviewed(tmp_path, monkeypatch):
+    def no_writer(*args, **kwargs):
+        raise AssertionError("писатель не зовётся, когда текст задан снаружи")
+
+    monkeypatch.setattr(writer, "rewrite", no_writer)
+    copy = tmp_path / "copy.json"
+    copy.write_text(json.dumps({"title": "Карточка «кто перед роботом»", "points": ["Снимок из базы лиц и имя."]},
+                               ensure_ascii=False), encoding="utf-8")
+    code, board = _story(tmp_path, "--only", "gh:krikz/rob_box_project:pr:6166", "--copy", str(copy), "--write")
+    assert code == 0
+    assert board["scenes"][0]["title"] == "Карточка «кто перед роботом»"
+    assert board["scenes"][0]["points"] == ["Снимок из базы лиц и имя."]
+    assert board["copy_review"] == {"state": "checked", "source": "external", "problems": []}
+    copy.write_text(json.dumps({"title": "Новые тулы робота", "points": []}, ensure_ascii=False), encoding="utf-8")
+    code, board = _story(tmp_path, "--only", "gh:krikz/rob_box_project:pr:6166", "--copy", str(copy))
+    assert code == 0 and board["copy_review"]["state"] == "needs_edit", "запрещённое в тексте извне ловится"
+
+
+def test_copy_that_is_too_long_or_empty_is_refused(tmp_path, capsys):
+    copy = tmp_path / "copy.json"
+    copy.write_text(json.dumps({"title": "Карточка", "points": ["слово " * 30]}, ensure_ascii=False), encoding="utf-8")
+    code, board = _story(tmp_path, "--copy", str(copy))
+    assert code == 1 and board is None
+    assert f"строка длиннее {cli.COPY_POINT_MAX} знаков" in capsys.readouterr().err
+    copy.write_text(json.dumps({"points": ["без заголовка"]}, ensure_ascii=False), encoding="utf-8")
+    assert _story(tmp_path, "--copy", str(copy))[0] == 1
+
+
+def test_id_names_the_board_and_the_theme_follows_it(tmp_path):
+    from feedstudio import themes
+
+    allowed = profile.load_profile(PROFILE).editorial.get("themes") or None
+    code, board = _story(tmp_path, "--only", "gh:krikz/rob_box_project:pr:6164", "--id", "robbox-post-p20261220-246")
+    assert code == 0 and board["id"] == "robbox-post-p20261220-246"
+    assert board["theme"] == themes.pick("robbox-post-p20261220-246", allowed)
+    code, dated = _story(tmp_path, "--only", "gh:krikz/rob_box_project:pr:6164")
+    assert dated["id"] == f"robbox-story-{MINUTE + timedelta(seconds=60):%Y-%m-%d}"
+
+
+def test_one_call_gives_the_board_of_the_three_steps(tmp_path):
+    """Готово, когда один вызов даёт ту же раскадровку, что сбор окна + своя строка JSONL + правка board.json руками."""
+    copy = {"title": "Карточка «кто перед роботом»", "points": ["Снимок из базы лиц и имя."]}
+    (tmp_path / "copy.json").write_text(json.dumps(copy, ensure_ascii=False), encoding="utf-8")
+    code, one = _story(tmp_path, "--only", "gh:krikz/rob_box_project:pr:6166", "--copy", str(tmp_path / "copy.json"),
+                       "--id", "robbox-post-p1", "--theme", "blueprint")
+    assert code == 0
+    own = [line for line in _minute_events(tmp_path).read_text(encoding="utf-8").splitlines() if ":pr:6166" in line]
+    (tmp_path / "own.jsonl").write_text("\n".join(own) + "\n", encoding="utf-8")
+    out = tmp_path / "old.json"
+    window = ["--since", (MINUTE - timedelta(seconds=60)).isoformat(), "--until", (MINUTE + timedelta(seconds=60)).isoformat()]
+    assert cli.main(["story", "--profile", str(PROFILE), *window, "--events", str(tmp_path / "own.jsonl"),
+                     "--out", str(out), "--theme", "blueprint"]) == 0
+    old = json.loads(out.read_text(encoding="utf-8"))
+    old["scenes"][0]["title"], old["scenes"][0]["points"] = copy["title"], copy["points"]
+    old["id"] = "robbox-post-p1"
+    for key in ("id", "kind", "channel", "theme", "period", "topics", "clips", "scenes", "caption"):
+        assert one[key] == old[key], key

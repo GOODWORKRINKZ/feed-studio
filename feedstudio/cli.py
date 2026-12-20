@@ -195,8 +195,8 @@ def cover_path(video: Path) -> Path:
     return video.with_name(video.stem + ".cover.jpg")
 
 
-def _write_edition(args, prof, board: dict) -> dict:
-    if args.write:
+def _write_edition(args, prof, board: dict, write: bool | None = None) -> dict:
+    if args.write if write is None else write:
         board, report = writer.rewrite(prof, board)
         print("писатель:", json.dumps(report, ensure_ascii=False))
     board = writer.review_board(prof, board)
@@ -328,14 +328,61 @@ def cmd_reel(args) -> int:
     return 0
 
 
+# --copy: текст первой сцены, написанный и проверенный снаружи (студия поста). Длиннее — не режем, а отказываем:
+# обрезанный чужой текст — уже не тот, что проверили.
+COPY_TITLE_MAX = 110
+COPY_POINT_MAX = 120
+
+
+def _only(events, only: str) -> tuple:
+    """--only: события с этими id (через запятую). (оставшиеся события, запрошенные id); пустой запрос — все."""
+    wanted = [item.strip() for item in (only or "").split(",") if item.strip()]
+    if not wanted:
+        return events, []
+    return [event for event in events if event.id in set(wanted)], wanted
+
+
+def _external_copy(path: Path) -> dict:
+    """--copy: {"title": …, "points": […]} — заголовок и мысли первой содержательной сцены."""
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    title = " ".join(str(data.get("title") or "").split())
+    points = [" ".join(str(point).split()) for point in data.get("points") or [] if str(point).strip()]
+    if not title:
+        raise ValueError("в --copy нет заголовка (title)")
+    if len(title) > COPY_TITLE_MAX:
+        raise ValueError(f"в --copy заголовок длиннее {COPY_TITLE_MAX} знаков")
+    long = [point for point in points if len(point) > COPY_POINT_MAX]
+    if long:
+        raise ValueError(f"в --copy строка длиннее {COPY_POINT_MAX} знаков: «{long[0][:40]}…»")
+    return {"title": title, "points": points}
+
+
+def _apply_copy(board: dict, copy: dict) -> dict:
+    """Текст извне — в первую содержательную сцену; проверка запрещённого (review_board) идёт уже по нему."""
+    for scene in board.get("scenes") or []:
+        if scene.get("type") != "outro" and not scene.get("visual_only"):
+            scene["title"], scene["points"] = copy["title"], list(copy["points"])
+            break
+    return {**board, "writer": "external"}
+
+
 def cmd_story(args) -> int:
-    """Сюжетный пост: сильнейший сюжет с учётом показанного (журнал), клипы из медиатеки, текст модели под проверкой."""
+    """Сюжетный пост: сильнейший сюжет с учётом показанного (журнал), клипы из медиатеки, текст модели под проверкой.
+
+    ``--only`` — сюжет только из этих событий (ролик к посту об одном PR), ``--copy`` — текст первой сцены извне
+    (писатель не зовётся), ``--id`` — id раскадровки: по нему чередуется оформление (issue #16).
+    """
     prof = profile.load_profile(args.profile)
     try:
         since, until, events = _edition_events(prof, args)
+        copy = _external_copy(args.copy) if args.copy else None
     except (ValueError, OSError) as exc:
         print(f"сюжет: {exc}", file=sys.stderr)
         return 1
+    events, wanted = _only(events, args.only)
+    if wanted and not events:
+        print(f"сюжета нет: в окне нет событий {', '.join(wanted)}")
+        return NOTHING_TO_SHOW
     entries = ledger.load(args.ledger, channel=prof.id) if args.ledger else []
     covered = ledger.covered(entries, until)
     lines = editorial.storylines([e for e in events if e.kind != "run"], prof.editorial, until, covered=covered)
@@ -343,12 +390,16 @@ def cmd_story(args) -> int:
     clips = library.load_all(lib_path if lib_path.exists() else None, Path(args.media)) if args.media else []
     try:
         board = digest.story_board(prof, lines, since, until, clips=clips, media_root=Path(args.media) if args.media else None,
-                                   used_clips=ledger.used_clips(entries, until), theme=args.theme)
+                                   used_clips=ledger.used_clips(entries, until), theme=args.theme, board_id=args.id)
     except ValueError as exc:
         # пустая неделя — не авария: вызывающий скрипт по коду 3 пропускает слот без черновика
         print(f"сюжета нет: {exc}")
         return NOTHING_TO_SHOW
-    board = _write_edition(args, prof, board)
+    if copy:
+        board = _apply_copy(board, copy)
+        if args.write:
+            print("писатель: не зову — текст первой сцены задан снаружи (--copy)")
+    board = _write_edition(args, prof, board, write=args.write and not copy)
     print(f"событий: {len(events)}, поправка на свежие показы: {covered or 'нет'}")
     for line in lines[:5]:
         mark = "*" if board["topics"] == [line.topic.id] else " "
@@ -518,6 +569,9 @@ def main(argv=None) -> int:
     s.add_argument("--ledger", type=Path, help="журнал показанного: темы и клипы, которые уже уходили")
     s.add_argument("--theme", default="")
     s.add_argument("--write", action="store_true")
+    s.add_argument("--only", default="", help="id событий через запятую: сюжет только из них; ни одного — код 3")
+    s.add_argument("--copy", type=Path, help='JSON {"title": …, "points": […]}: текст первой сцены извне, без писателя')
+    s.add_argument("--id", default="", help="id раскадровки: по нему чередуется оформление; пусто — по дате окна")
     g = sub.add_parser("ledger", help="отметить доставленную раскадровку в журнале показанного")
     g.add_argument("action", choices=["add"])
     g.add_argument("board", type=Path)
