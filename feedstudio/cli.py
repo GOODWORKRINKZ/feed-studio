@@ -23,6 +23,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 from . import album, digest, editorial, ledger, library, motion, profile, reel, sources, storyboard, themes, writer
 from .events import parse_time
@@ -100,7 +101,8 @@ def board_crf(args) -> int:
 
 def cmd_chunk(args) -> int:
     video = build_video(args.board, args.brand, args.assets, args.theme)
-    video.render(Path(args.out), crf=board_crf(args), preset=args.preset, frame_range=(args.first, args.last))
+    video.render(Path(args.out), crf=board_crf(args), preset=args.preset, frame_range=(args.first, args.last),
+                 threads=args.threads, lookahead=args.lookahead)
     return 0
 
 
@@ -138,6 +140,14 @@ def _music_plan(args, video: motion.Video, tmp: Path):
     return track, offset, board_path, build_video(board_path, args.brand, args.assets, args.theme), note
 
 
+CHUNK_LOOKAHEAD = 10  # кадров опережения x264 у куска: память кодировщика вдвое меньше, размер файла тот же (#25)
+
+
+def encoder_threads(workers: int, cpus: Optional[int] = None) -> int:
+    """Потоков x264 на кусок: ядра делятся между кусками, минимум один (#25: без предела — пик 2,5 ГБ на 4 ядрах)."""
+    return max(1, (cpus if cpus is not None else os.cpu_count() or 1) // max(1, workers))
+
+
 def cmd_render(args) -> int:
     started = time.time()
     video = build_video(args.board, args.brand, args.assets, args.theme)
@@ -149,6 +159,7 @@ def cmd_render(args) -> int:
     total = int(round(video.duration * fps))
     crf = board_crf(args)
     workers = max(1, min(args.workers, total // fps or 1))
+    threads = encoder_threads(workers)
     bounds = [round(total * i / workers) for i in range(workers + 1)]
     procs = []
     for index in range(workers):
@@ -157,7 +168,8 @@ def cmd_render(args) -> int:
             sys.executable, "-m", "feedstudio.cli", "chunk", str(board_path), str(segment),
             "--brand", str(args.brand), "--assets", str(args.assets),
             "--first", str(bounds[index]), "--last", str(bounds[index + 1]),
-            "--crf", str(crf), "--preset", args.preset, "--theme", video.brand.theme,
+            "--crf", str(crf), "--preset", args.preset, "--theme", video.brand.theme, "--threads", str(threads),
+            "--lookahead", str(CHUNK_LOOKAHEAD),
         ]
         env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]))
         procs.append((segment, subprocess.Popen(cmd, env=env, stdin=subprocess.DEVNULL)))
@@ -526,6 +538,8 @@ def main(argv=None) -> int:
         if name == "chunk":
             p.add_argument("--first", type=int, required=True)
             p.add_argument("--last", type=int, required=True)
+            p.add_argument("--threads", type=int, default=0, help="потоков x264 на кусок; 0 — сколько решит ffmpeg")
+            p.add_argument("--lookahead", type=int, default=0, help="опережение x264 (rc-lookahead); 0 — как в пресете")
         if name == "frame":
             p.add_argument("--at", type=float, required=True)
     d = sub.add_parser("digest", help="лента -> сюжеты -> раскадровка дайджеста")

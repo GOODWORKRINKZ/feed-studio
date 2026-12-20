@@ -42,3 +42,42 @@ def test_parallel_render_matches_duration(tmp_path):
     assert cover.exists(), "обложка рядом с роликом — для превью поста в Telegram"
     with Image.open(cover) as poster:
         assert poster.size == (216, 384)
+
+
+def test_encoder_threads_share_the_cores_between_chunks():
+    """#25: без предела каждый x264 брал ~1,5 потока на ядро — 4 куска на 4 ядрах держали 2,5 ГБ."""
+    from feedstudio import cli
+
+    assert cli.encoder_threads(4, cpus=4) == 1
+    assert cli.encoder_threads(2, cpus=8) == 4
+    assert cli.encoder_threads(4, cpus=2) == 1, "минимум один поток"
+    assert cli.encoder_threads(0, cpus=4) == 4
+
+
+def test_a_chunk_asks_x264_for_few_threads_and_a_short_lookahead(tmp_path, monkeypatch):
+    from feedstudio import cli, motion
+
+    seen = []
+
+    class Proc:
+        def __init__(self, cmd, **kwargs):
+            seen.append(cmd)
+            self.stdin = open(tmp_path / "frames.raw", "wb")
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(motion.subprocess, "Popen", Proc)
+    brand = {"font": str(ROOT / "profiles/robbox/fonts/PTSans-Bold.ttf"), "width": 216, "height": 384, "fps": 10, "margin": 16}
+    (tmp_path / "brand.json").write_text(json.dumps(brand), encoding="utf-8")
+    board = {"scenes": [{"type": "outro", "duration": 1.0, "title": "Конец"}]}
+    (tmp_path / "board.json").write_text(json.dumps(board, ensure_ascii=False), encoding="utf-8")
+    args = ["chunk", str(tmp_path / "board.json"), str(tmp_path / "seg.mp4"), "--brand", str(tmp_path / "brand.json"),
+            "--assets", str(tmp_path), "--first", "0", "--last", "3", "--threads", "1", "--lookahead", str(cli.CHUNK_LOOKAHEAD)]
+    assert cli.main(args) == 0
+    cmd = seen[0]
+    assert cmd[cmd.index("-threads") + 1] == "1" and cmd[cmd.index("-x264-params") + 1] == "rc-lookahead=10"
+    assert cmd.index("-threads") > cmd.index("libx264"), "это параметры кодировщика, а не входа"
+    seen.clear()
+    assert cli.main(args[:-4]) == 0
+    assert "-threads" not in seen[0] and "-x264-params" not in seen[0], "без флагов — как решит ffmpeg"

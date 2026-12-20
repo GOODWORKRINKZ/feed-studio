@@ -1061,6 +1061,8 @@ class Video:
         log_path: Optional[Path] = None,
         progress: Optional[Callable[[int, int], None]] = None,
         frame_range: Optional[Tuple[int, int]] = None,
+        threads: int = 0,
+        lookahead: int = 0,
     ) -> Path:
         ffmpeg = shutil.which("ffmpeg")
         if not ffmpeg:
@@ -1101,9 +1103,16 @@ class Video:
                 "-t",
                 f"{self.duration:.3f}",
             ]
+        cmd += ["-c:v", "libx264"]
+        if threads > 0:
+            # кусок ролика кодирует свой x264: без предела каждый берёт ~1,5 потока на ядро и держит кадры на каждый
+            # поток — 4 куска на 4 ядрах давали пик 2,5 ГБ (#25)
+            cmd += ["-threads", str(threads)]
+        if lookahead > 0:
+            # опережение x264 (у medium — 40 кадров 1080×1920) — основная память кодировщика; 10 — 213 МБ против 413
+            # на кусок при том же размере файла (замер #25)
+            cmd += ["-x264-params", f"rc-lookahead={lookahead}"]
         cmd += [
-            "-c:v",
-            "libx264",
             "-preset",
             preset,
             "-crf",
