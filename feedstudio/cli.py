@@ -300,8 +300,9 @@ def cmd_reel(args) -> int:
             events.extend(folder.collect({**spec, "path": str(path), "timeless": True}, now, now))
         picked = reel.parse_pick([item for item in args.pick.split(",") if item.strip()])
         used = ledger.clip_times(ledger.load(args.ledger, channel=prof.id), now) if args.ledger else {}
+        copy = reel.parse_copy(json.loads(Path(args.copy).read_text(encoding="utf-8"))) if args.copy else None
         board, skipped = reel.make_board(prof, events, count=args.count, title=args.title, theme=args.theme,
-                                         seed=args.seed, pick=picked, used=used)
+                                         seed=args.seed, pick=picked, used=used, copy=copy)
         if args.caption_out and args.out.resolve() == args.caption_out.resolve():
             raise ValueError("раскадровка и подпись должны быть разными файлами")
     except album.NoMedia as exc:
@@ -559,6 +560,7 @@ def main(argv=None) -> int:
     r.add_argument("--ledger", type=Path, help="журнал показанного: недавно опубликованные клипы идут после свежих")
     r.add_argument("--title", default="")
     r.add_argument("--theme", default="", choices=("",) + tuple(themes.THEMES))
+    r.add_argument("--copy", type=Path, help="текст выпуска извне (JSON: title, captions «файл: подпись», about)")
     s = sub.add_parser("story", help="лента -> сильнейший непоказанный сюжет -> раскадровка сюжетного поста")
     s.add_argument("--profile", type=Path, required=True)
     s.add_argument("--since", required=True)

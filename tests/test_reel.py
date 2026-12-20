@@ -393,3 +393,57 @@ def test_points_run_out_and_the_clip_goes_without_a_caption():
     assert reel._point(points, 1, avoid=set()) == "два"
     assert reel._point(points, 0, avoid={"раз", "два"}) == ""
     assert reel._point([], 0) == ""
+
+
+def test_external_copy_sets_title_captions_and_post_paragraph(tmp_path, durations):
+    """Текст выпуска пишет редактор канала (модель студии): заголовок, подписи клипов, абзац поста."""
+    names = ["a.mp4", "b.mp4", "c.mp4"]
+    durations.update({name: 12.0 for name in names})
+    prof = profile.load_profile(PROFILE)
+    events = [_video_event(tmp_path, name, caption="подпись из файла" if name == "b.mp4" else "") for name in names]
+    copy = reel.parse_copy({
+        "title": "Первый спуск без страха",
+        "captions": {"a.mp4": "Сначала — равновесие", "b.mp4": "Потом плуг на пологом склоне"},
+        "about": "Абзац от редактора канала.",
+    })
+    board, _ = reel.make_board(prof, events, pick=reel.parse_pick(names), copy=copy)
+    hook, second, third, _outro = board["scenes"]
+    assert board["title"] == hook["title"] == "Первый спуск без страха" and board["writer"] == "external"
+    assert hook["caption"] == "Сначала — равновесие" and second["caption"] == "Потом плуг на пологом склоне"
+    assert third["caption"] in prof.editorial["reel"]["points"], "клип без подписи редактора — как раньше"
+    assert board["caption"].split("\n\n")[:2] == ["<b>Первый спуск без страха</b>", "Абзац от редактора канала."]
+    plain, _ = reel.make_board(prof, events, pick=reel.parse_pick(names))
+    assert plain["writer"] == "profile" and plain["scenes"][1]["caption"] == "подпись из файла"
+
+
+def test_external_copy_is_checked_before_the_board(tmp_path, durations):
+    with pytest.raises(ValueError, match="длиннее 56"):
+        reel.parse_copy({"title": "т" * 57})
+    with pytest.raises(ValueError, match="подпись клипа длиннее"):
+        reel.parse_copy({"captions": {"a.mp4": "с" * (reel.CAPTION_LIMIT + 1)}})
+    with pytest.raises(ValueError, match="объект"):
+        reel.parse_copy(["не объект"])
+    durations.update({"a.mp4": 12.0})
+    prof = profile.load_profile(PROFILE)
+    events = [_video_event(tmp_path, "a.mp4")]
+    stray = reel.parse_copy({"captions": {"x.mp4": "чужая подпись"}})
+    with pytest.raises(ValueError, match="которого нет в ролике: x.mp4"):
+        reel.make_board(prof, events, pick=reel.parse_pick(["a.mp4"]), copy=stray)
+
+
+def test_reel_cli_takes_the_copy_file(tmp_path):
+    folder = tmp_path / "media"
+    folder.mkdir()
+    for name in ("a.png", "b.png"):
+        _png(folder / name)
+    copy = tmp_path / "copy.json"
+    copy.write_text(json.dumps({"title": "Склон с утра", "captions": {"b.png": "Вторая попытка"}}, ensure_ascii=False),
+                    encoding="utf-8")
+    board_path = tmp_path / "board.json"
+    assert cli.main(["reel", "--profile", str(PROFILE), "--folder", str(folder), "--out", str(board_path),
+                     "--pick", "a.png,b.png", "--copy", str(copy)]) == 0
+    board = json.loads(board_path.read_text(encoding="utf-8"))
+    assert board["title"] == "Склон с утра" and board["scenes"][1]["caption"] == "Вторая попытка"
+    copy.write_text(json.dumps({"title": "т" * 80}), encoding="utf-8")
+    assert cli.main(["reel", "--profile", str(PROFILE), "--folder", str(folder), "--out", str(board_path),
+                     "--pick", "a.png", "--copy", str(copy)]) == 1
