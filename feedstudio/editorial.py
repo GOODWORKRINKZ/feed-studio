@@ -155,6 +155,9 @@ class Topic:
     chip: str
     scopes: List[str] = field(default_factory=list)
     words: List[str] = field(default_factory=list)
+    # Предмет правки, названный в заголовке («пин rob_box_dialog_core …»). Важнее областей коммита: пин ядра диалога
+    # приходит с областями контейнеров (`build(sound,vision)`), и по `vision` уходил в тему «лица».
+    subjects: List[str] = field(default_factory=list)
     weight: float = 1.0
     widget: Optional[str] = None
     mascot: Optional[str] = None
@@ -163,6 +166,10 @@ class Topic:
 
     def matches_scope(self, event: Event) -> bool:
         return any(scope in self.scopes for scope in event.scopes)
+
+    def matches_subject(self, event: Event) -> bool:
+        low = (event.subject or event.title or "").lower()
+        return any(item.lower() in low for item in self.subjects if item)
 
     def matches_words(self, event: Event) -> bool:
         low = f"{event.title} {event.body[:300]}".lower()
@@ -219,10 +226,12 @@ def _similar(a: str, b: str) -> bool:
 
 
 def assign(events: Iterable[Event], topics: Sequence[Topic]) -> Dict[str, List[Event]]:
+    """Тема события: предмет в заголовке (``subjects``), затем область коммита, затем слова — первая подходящая."""
     groups: Dict[str, List[Event]] = {topic.id: [] for topic in topics}
     groups["other"] = []
     for event in events:
-        topic = next((t for t in topics if t.matches_scope(event)), None)
+        topic = next((t for t in topics if t.matches_subject(event)), None)
+        topic = topic or next((t for t in topics if t.matches_scope(event)), None)
         topic = topic or next((t for t in topics if t.matches_words(event)), None)
         groups[topic.id if topic else "other"].append(event)
     return groups
@@ -244,6 +253,10 @@ def storylines(
     highlight_kinds = tuple(editorial.get("highlight_kinds", HIGHLIGHT_KINDS))
     event_copy = editorial.get("event_copy", {})
     rules = checks.compile_rules(editorial.get("forbidden_patterns", []))
+    # Жаргон канала (`reader_patterns`) находкой не становится: писатель не всегда его перескажет, а текст кода с ним
+    # уходит «на редактуру», и слот остаётся без черновика (сухой прогон 20.12: «шаг озвучки в фразах вереницы»).
+    # Проверенная фраза из `event_copy` — уже без жаргона, её не трогаем.
+    reader = checks.compile_rules(editorial.get("reader_patterns", []))
     visible = [event for event in events if not is_kitchen(event, kitchen_types, kitchen_scopes)]
     groups = assign(visible, topics)
     result = []
@@ -277,12 +290,19 @@ def storylines(
                 return bool(_NEW_WORDS.match((e.subject or e.title).strip()))
             return e.type in FEATURE_TYPES or (e.type in kitchen_types and bool(_VERSION_HEAD.match(_REFS.sub("", e.subject or "").strip())))
 
-        # свежие новинки первыми; «главная ветка» (line.thread) пока только для отчёта — ссылки есть не у всех PR
-        features_first = sorted(candidates, key=lambda e: (not is_new(e), -e.at.timestamp()))
+        # Проверенная фраза (`event_copy`) первой: её вычитал человек, а заголовок пина ядра — список правок жаргоном
+        # («слова песни человека как есть, счёт гостей у разворота к людям»). Дальше свежие новинки первыми;
+        # «главная ветка» (line.thread) пока только для отчёта — ссылки есть не у всех PR.
+        def order(e: Event) -> tuple:
+            return not event_copy.get(e.id, {}).get("text"), not is_new(e), -e.at.timestamp()
+
+        features_first = sorted(candidates, key=order)
         for event in features_first:
             approved = event_copy.get(event.id, {}).get("text")
             phrase = approved or clean_subject(event.subject or event.title)
             if not is_readable(phrase, allowed_latin) or checks.problems(phrase, rules):
+                continue
+            if not approved and checks.problems(phrase, reader):
                 continue
             if any(_similar(phrase, other) for other in line.highlights):
                 continue
