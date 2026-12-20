@@ -37,6 +37,7 @@
   {
    "type": "github",
    "repo": "krikz/rob_box_project",
+   "base": "develop",
    "events": [
     "merged_pr",
     "closed_issue"

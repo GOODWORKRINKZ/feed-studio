@@ -101,8 +101,11 @@ def _search(query: str, limit: int = 1000) -> Iterable[dict]:
             break
 
 
-def merged_prs(repo: str, since: datetime, until: datetime) -> List[Event]:
+def merged_prs(repo: str, since: datetime, until: datetime, base: str = "") -> List[Event]:
+    """Влитые PR за окно; ``base`` — только влитые в эту ветку (у РОББОКСа develop: ветка перехода ещё не на роботе)."""
     query = f"repo:{repo} is:pr is:merged merged:{since:%Y-%m-%dT%H:%M:%SZ}..{until:%Y-%m-%dT%H:%M:%SZ}"
+    if base:
+        query += f" base:{base}"
     events = []
     for item in _search(query):
         parsed = parse_title(item["title"])
@@ -178,12 +181,15 @@ def commits(repo: str, since: datetime, until: datetime, branch: str = "") -> Li
 
 
 def collect(spec: dict, since: datetime, until: datetime) -> List[Event]:
-    """Все события одного источника `{"type": "github", "repo": ..., "events": [...], "workflow_runs": [...]}`."""
+    """Все события одного источника `{"type": "github", "repo": ..., "base": ..., "events": [...], "workflow_runs": [...]}`.
+
+    ``base`` (по желанию) — влитые PR только в эту ветку; issue, прогоны и коммиты он не ограничивает.
+    """
     repo = spec["repo"]
     kinds = spec.get("events", ["merged_pr", "closed_issue"])
     events: List[Event] = []
     if "merged_pr" in kinds:
-        events += merged_prs(repo, since, until)
+        events += merged_prs(repo, since, until, spec.get("base", ""))
     if "closed_issue" in kinds:
         events += closed_issues(repo, since, until)
     if "commits" in kinds:
