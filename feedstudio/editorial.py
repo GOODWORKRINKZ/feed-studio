@@ -253,6 +253,10 @@ def storylines(
     highlight_kinds = tuple(editorial.get("highlight_kinds", HIGHLIGHT_KINDS))
     event_copy = editorial.get("event_copy", {})
     rules = checks.compile_rules(editorial.get("forbidden_patterns", []))
+    # Жаргон канала (`reader_patterns`) находкой не становится: писатель не всегда его перескажет, а текст кода с ним
+    # уходит «на редактуру», и слот остаётся без черновика (сухой прогон 20.12: «шаг озвучки в фразах вереницы»).
+    # Проверенная фраза из `event_copy` — уже без жаргона, её не трогаем.
+    reader = checks.compile_rules(editorial.get("reader_patterns", []))
     visible = [event for event in events if not is_kitchen(event, kitchen_types, kitchen_scopes)]
     groups = assign(visible, topics)
     result = []
@@ -292,6 +296,8 @@ def storylines(
             approved = event_copy.get(event.id, {}).get("text")
             phrase = approved or clean_subject(event.subject or event.title)
             if not is_readable(phrase, allowed_latin) or checks.problems(phrase, rules):
+                continue
+            if not approved and checks.problems(phrase, reader):
                 continue
             if any(_similar(phrase, other) for other in line.highlights):
                 continue

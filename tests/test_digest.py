@@ -66,6 +66,19 @@ def test_core_pin_with_container_scopes_is_a_dialog_story():
     assert [event.id for event in groups["faces"]] == ["e99"]
 
 
+def test_jargon_of_the_channel_does_not_lead_a_story():
+    """Фраза с жаргоном канала (`reader_patterns`) — не находка: сухой прогон 20.12 вёл сюжет «шагом озвучки в фразах
+    вереницы», писатель не уложился в лимиты, и текст кода с «вереницей» оставил слот без черновика."""
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    jargon = ev("build(sound,vision): пин rob_box_dialog_core 0.7.184 → 0.7.185 - шаг озвучки в фразах вереницы", 1,
+                number=6359)
+    plain = ev("feat(dialog): на остановках экскурсии робот поворачивается к гостям", 5, number=6283)
+    lines = editorial.storylines([jargon, plain], prof.editorial, UNTIL)
+    dialog = next(line for line in lines if line.topic.id == "dialog")
+    assert dialog.highlights == ["На остановках экскурсии робот поворачивается к гостям"]
+    assert len(dialog.events) == 2, "событие с жаргоном остаётся в сюжете — не становится только его находкой"
+
+
 def test_storylines_rank_fresh_features_and_skip_closed_issue_highlights():
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     events = [
