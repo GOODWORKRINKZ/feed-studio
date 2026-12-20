@@ -2,25 +2,84 @@
 
 Токен — из GH_TOKEN или GITHUB_TOKEN (только чтение); без токена — `gh api`, если он есть.
 Сеть вызывается только здесь; редакция и раскадровка работают на уже собранных событиях.
+Сбой сети или перегрузка GitHub — повтор с паузой (``_get``): один оборванный запрос из двух десятков
+не должен снимать выпуск по расписанию.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import shutil
 import subprocess
+import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from typing import Iterable, List
+from typing import Iterable, List, Optional
 
 from ..events import Event, parse_time, parse_title
 
 API = "https://api.github.com/"
+ATTEMPTS = 4  # запрос и три повтора
+PAUSES = (5, 20, 60)  # секунд перед вторым, третьим и четвёртым заходом
+MAX_WAIT = 90  # лимит GitHub дольше этого не ждём: выпуск сообщит о сбое, а не повиснет
+TRANSIENT_CODES = {429, 500, 502, 503, 504}
+_sleep = time.sleep  # тесты подменяют
+
+
+def _limit_wait(exc: BaseException) -> Optional[float]:
+    """Сколько ждать по ответу GitHub о лимите (Retry-After или сброс счётчика); None — ответ не про лимит."""
+    headers = getattr(exc, "headers", None) or {}
+    try:
+        if headers.get("Retry-After"):
+            return max(0.0, float(headers["Retry-After"]))
+        if headers.get("X-RateLimit-Remaining") == "0" and headers.get("X-RateLimit-Reset"):
+            return max(0.0, float(headers["X-RateLimit-Reset"]) - time.time())
+    except (TypeError, ValueError):
+        return None
+    return None
+
+
+def _transient(exc: BaseException) -> bool:
+    """Повтор поможет: сеть (обрыв, таймаут, TLS), 5xx и 429, 403 с лимитом. 401, 404, 422 — нет."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in TRANSIENT_CODES or (exc.code == 403 and _limit_wait(exc) is not None)
+    return isinstance(exc, (OSError, http.client.HTTPException, subprocess.TimeoutExpired))
+
+
+def _reason(exc: BaseException) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"HTTP {exc.code}"
+    if isinstance(exc, urllib.error.URLError):
+        return f"сеть: {exc.reason}"
+    return f"{type(exc).__name__}: {exc}"
 
 
 def _get(path: str) -> dict:
+    """Запрос к API с повтором: временный сбой ждём (``PAUSES``), постоянный отказ поднимаем сразу."""
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return _get_once(path)
+        except Exception as exc:  # решает _transient: постоянный отказ поднимается как был
+            if attempt == ATTEMPTS or not _transient(exc):
+                raise
+            wait = float(PAUSES[min(attempt, len(PAUSES)) - 1])
+            limit = _limit_wait(exc) if isinstance(exc, urllib.error.HTTPError) else None
+            if limit is not None:
+                if limit > MAX_WAIT:
+                    raise
+                wait = max(wait, limit)
+            where = path.split("?", 1)[0]
+            print(f"GitHub {where}: {_reason(exc)} — повтор {attempt + 1}/{ATTEMPTS} через {wait:.0f} с", file=sys.stderr)
+            _sleep(wait)
+    raise AssertionError("недостижимо: последняя попытка возвращает ответ или поднимает ошибку")
+
+
+def _get_once(path: str) -> dict:
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if token:
         headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "User-Agent": "feed-studio"}
