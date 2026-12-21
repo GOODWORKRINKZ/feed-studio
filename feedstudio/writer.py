@@ -448,19 +448,64 @@ def apply(board: dict, result: dict, profile) -> dict:
 # (сухой прогон 20.12), и в черновик шёл текст кода. Каждая следующая попытка получает причины прошлой.
 ATTEMPTS = 3
 
+# Пункт длиннее лимита — не повод выбрасывать весь текст модели. Проба 21.12: три попытки, в последней не так только
+# «points[0]: 76 знаков, нужно ≤ 70» — и в черновик ушёл сырой заголовок PR «Кличка по делам, дела в материале без
+# якоря на прежнюю кличку». Пункт и строку анонса код подрезает по слову; заголовок и абзац поста — нет: там
+# многоточие читается как обрыв.
+_TOO_LONG = re.compile(r"^(?:stories\[(?P<story>\d+)\]\.points\[(?P<point>\d+)\]|list\[(?P<item>\d+)\]): "
+                       r"(?P<size>\d+) знаков, нужно ≤ (?P<limit>\d+)$")
+TRIM_SHARE = 0.25  # подрезаем не больше четверти лимита: дальше от пункта остаётся обрубок без смысла
+_HANGING = frozenset({
+    "в", "во", "на", "к", "ко", "с", "со", "и", "или", "а", "но", "по", "от", "до", "из", "за", "для", "без", "о", "об",
+    "у", "при", "про", "над", "под", "после", "перед", "через", "что", "как", "чтобы", "если", "когда", "не", "ни",
+})
+
+
+def fit(text: str, limit: int) -> str:
+    """Строка в лимит: обрез по слову, без висячего предлога или союза в конце, с многоточием."""
+    if len(text) <= limit:
+        return text
+    words = text[:limit - 1].rsplit(" ", 1)[0].split()
+    while len(words) > 1 and words[-1].strip("«»\"(,;:—–-").lower() in _HANGING:
+        words.pop()
+    return " ".join(words).rstrip(" ,;:—–-.") + "…"
+
+
+def _trimmed(result: dict, problems: Sequence[str]) -> Optional[dict]:
+    """Ответ с подрезанными пунктами, если не так только их длина и лишнего немного; иначе None."""
+    spots = [_TOO_LONG.match(problem) for problem in problems]
+    if not spots or not all(spots):
+        return None
+    out = copy.deepcopy(result)
+    for spot in spots:
+        limit = int(spot["limit"])
+        if int(spot["size"]) > limit * (1 + TRIM_SHARE):
+            return None
+        if spot["item"] is not None:
+            out["list"][int(spot["item"])] = fit(out["list"][int(spot["item"])], limit)
+        else:
+            points = out["stories"][int(spot["story"])]["points"]
+            points[int(spot["point"])] = fit(points[int(spot["point"])], limit)
+    return out
+
 
 def rewrite(profile, board: dict, call: Optional[Callable[[str, dict], str]] = None) -> Tuple[dict, dict]:
-    """(раскадровка, отчёт). Без настроенного писателя или после ``ATTEMPTS`` неудач — раскадровка кода как есть."""
+    """(раскадровка, отчёт). Без настроенного писателя или после ``ATTEMPTS`` неудач — раскадровка кода как есть.
+
+    Исключение — последняя попытка, в которой не так только длина пунктов: их подрезает код, текст модели остаётся.
+    """
     config = profile.editorial.get("writer")
     if not config:
         return board, {"writer": "code", "reason": "писатель не настроен в профиле"}
     call = call or call_chat
     problems: List[str] = []
+    result: Optional[dict] = None
     for attempt in range(1, ATTEMPTS + 1):
         earlier = problems
         try:
             result = parse(call(build_prompt(profile, board, problems), config))
         except Exception as exc:  # сеть, ключ, не-JSON: честно в отчёт, текст кода остаётся
+            result = None
             problems = [f"ответ не получен или не JSON: {type(exc).__name__}: {str(exc)[:160]}"]
             continue
         problems = validate(result, board, profile)
@@ -469,4 +514,7 @@ def rewrite(profile, board: dict, call: Optional[Callable[[str, dict], str]] = N
             if earlier:  # что модель исправила с повторной попытки — видно в журнале крона
                 report["fixed"] = earlier[:6]
             return apply(board, result, profile), report
+    shorter = _trimmed(result, problems) if result is not None else None
+    if shorter is not None and not validate(shorter, board, profile):
+        return apply(board, shorter, profile), {"writer": "model", "attempts": ATTEMPTS, "trimmed": problems[:6]}
     return board, {"writer": "code", "reason": "модель не прошла проверку", "problems": problems[:12]}
