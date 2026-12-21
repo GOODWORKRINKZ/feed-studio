@@ -116,6 +116,12 @@ def _leads_with_detail(title: str, scene: dict) -> bool:
     return detail >= 2 and detail > main
 
 
+# Автор события сам назвал это непроверенным (раздел «Не проверено», «Вживую — следующий стенд: …»). Писателю это
+# отдельное поле, а не часть пояснения: ожидание «на следующем стенде получает кличку по делам» он пересказывал
+# как «на стенде это уже работает» (проба сюжета 21.12).
+UNVERIFIED_KEY = "автор назвал непроверенным"
+
+
 def _facts(board: dict) -> List[dict]:
     facts = []
     for scene in _stories(board):
@@ -123,11 +129,14 @@ def _facts(board: dict) -> List[dict]:
             items = []
             for item in scene["findings"]:
                 if item.get("confirmed"):
-                    items.append({"проверенная формулировка": item["title"]})
+                    entry = {"проверенная формулировка": item["title"]}
                 elif item.get("description"):
-                    items.append({"пояснение": item["description"], "заголовок для справки": item["title"]})
+                    entry = {"пояснение": item["description"], "заголовок для справки": item["title"]}
                 else:
-                    items.append({"заголовок источника": item["title"]})
+                    entry = {"заголовок источника": item["title"]}
+                if item.get("unverified"):
+                    entry[UNVERIFIED_KEY] = item["unverified"]
+                items.append(entry)
         else:  # ранее сохранённая раскадровка без связи «пояснение → событие»
             items = [{"заголовок источника": line} for line in [scene["title"]] + scene.get("points", [])]
         fact = {"рубрика": scene["chip"], "главная находка": items[0]}
@@ -221,6 +230,7 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
     n = len(facts)
     allowed_numbers = sorted(_allowed_numbers(board), key=int)
     numbered = [{"сцена": i + 1, **fact} for i, fact in enumerate(facts)]
+    unverified = UNVERIFIED_KEY in json.dumps(facts, ensure_ascii=False)
     stories = _stories(board)
     reminders = list(dict.fromkeys(rule[1] for rule in _reader_patterns(profile, stories) if len(rule) > 1))
     has_list = any(scene["type"] == "list" for scene in board["scenes"])
@@ -261,6 +271,9 @@ def build_prompt(profile, board: dict, problems: Sequence[str] = ()) -> str:
         "В заголовке назови действие, а не общую оценку вроде «стало лучше». Не добавляй, кто, когда или при каком условии",
         "что-то сделал, если этого нет в факте. Если там «учится» или «в разработке», сохрани степень готовности.",
         "Не бери из пояснений числа и имена. Не выдавай тесты или запись симулятора за проверку на реальном устройстве.",
+        *([f"«{UNVERIFIED_KEY}» — то, что на момент события ещё не проверили: это ожидание, а не результат. Не пиши, что",
+           "это уже работает или получилось, в том числе на стенде. Скажи, что сделано, и что проверка ещё впереди;",
+           "в заголовке сохрани степень готовности («учится», «готовится»)."] if unverified else []),
         *(["Памятка канала:", *[f"- {reason}" for reason in reminders]] if reminders else []),
         "",
         *([f"Словарик проекта (так понимай слова в фактах, читателю их не пересказывай буквально): {glossary}", ""]
