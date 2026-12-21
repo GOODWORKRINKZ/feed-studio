@@ -327,3 +327,23 @@ def test_a_title_that_starts_with_an_infinitive_goes_back_to_the_model():
     assert "законченное предложение" in prompts[0] and "глагол впереди" not in prompts[0]
     assert "stories[0].title: заголовок начинается с инфинитива" in prompts[1]
     assert board["scenes"][1]["title"] == "Робот подъезжает к человеку"
+
+
+def test_what_the_author_left_unverified_reaches_the_writer_as_an_expectation():
+    """Ожидание «на следующем стенде получает кличку по делам» писатель пересказывал как результат (проба 21.12).
+    Оговорка автора — своим полем и с правилом; без оговорок запрос прежний."""
+    board = json.loads(json.dumps(BOARD))
+    board["scenes"][1]["findings"] = [
+        {"id": "e1", "title": "Кличка по делам", "description": "Канал дел работает, но кличка осталась прежней.",
+         "unverified": "Вживую — следующий стенд: сантехник после дела «курит» получает кличку по делам."},
+        {"id": "e2", "title": "Кличка застывает со встречами"},
+    ]
+    prompt = writer.build_prompt(prof(), board)
+    facts = prompt.split("Факты по ним, в этом порядке:")[1]
+    assert f'"{writer.UNVERIFIED_KEY}": "Вживую — следующий стенд: сантехник' in facts
+    assert "следующий стенд" not in facts.split(writer.UNVERIFIED_KEY)[0], "оговорка не смешана с пояснением"
+    assert "это ожидание, а не результат" in prompt and "проверка ещё впереди" in prompt
+    assert facts.count(writer.UNVERIFIED_KEY) == 1, "у находки без оговорки поля нет"
+
+    plain = writer.build_prompt(prof(), BOARD)
+    assert writer.UNVERIFIED_KEY not in plain and "это ожидание, а не результат" not in plain

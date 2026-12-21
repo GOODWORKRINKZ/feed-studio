@@ -173,3 +173,70 @@ def test_story_scene_carries_notes_for_the_writer():
     hook = board["scenes"][0]
     assert hook["findings"][0]["id"] == event.id
     assert "где робот ещё не был" in hook["findings"][0]["description"]
+
+
+BODY_AHEAD = """## Что
+
+Вторая итерация «клички по делам» после стенда: канал дел работает, но на новой встрече модель вернула прежнюю кличку.
+
+## Проверка
+
+- `test_face_deeds.py::test_neutral_deeds_drop_face_id_and_old_epithet`; локально 126 passed.
+- Вживую — следующий стенд: сантехник после дела «курит» получает кличку по делам (`persona_deeds`).
+"""
+
+BODY_SECTION = """Робот отвечает без имени, пока рядом с ним один человек.
+
+## Не проверено
+
+- На роботе — после выкатки: «роббокс, мы наедине» → фраза без имени доходит до робота.
+- **В шлеме** экран режима не смотрел.
+
+## Тесты
+
+- Двенадцать зелёных тестов режима «наедине».
+"""
+
+
+def test_what_the_author_left_unverified_is_kept_apart_from_the_gist():
+    """Проба сюжета 21.12: «Вживую — следующий стенд: сантехник получает кличку по делам» стояло в сути события, и
+    писатель пересказал ожидание как результат — «на стенде это уже работает». Оговорка — отдельное поле."""
+    rules = checks.compile_rules([])
+    assert editorial.gist(BODY_AHEAD, rules) == (
+        "Вторая итерация «клички по делам» после стенда: канал дел работает, но на новой встрече модель вернула "
+        "прежнюю кличку."
+    )
+    assert editorial.unverified(BODY_AHEAD, rules) == (
+        "Вживую — следующий стенд: сантехник после дела «курит» получает кличку по делам."
+    )
+    note = editorial.gist(BODY_SECTION, rules)
+    assert note == "Робот отвечает без имени, пока рядом с ним один человек. Двенадцать зелёных тестов режима «наедине»."
+    caveat = editorial.unverified(BODY_SECTION, rules)
+    assert caveat.startswith("На роботе — после выкатки: «роббокс, мы наедине»") and "В шлеме экран режима не смотрел." in caveat
+    assert len(editorial.unverified(BODY_SECTION * 5, rules, limit=120)) <= 121
+
+
+def test_a_live_check_that_happened_stays_in_the_gist():
+    """«Вживую: на стенде робот подъехал…» — проверка состоялась, это суть, а не оговорка: слова о будущем в строке нет."""
+    rules = checks.compile_rules([])
+    body = "Робот подъезжает к человеку, которого назвали по имени.\n\nВживую: на стенде робот подъехал и встал лицом к гостю.\n"
+    assert "Вживую: на стенде робот подъехал и встал лицом к гостю." in editorial.gist(body, rules)
+    assert editorial.unverified(body, rules) == ""
+    assert editorial.unverified("", rules) == ""
+
+
+def test_story_scene_carries_the_unverified_part_but_not_for_a_proofread_phrase():
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    event = ev("feat(perception): кличка по делам — дела в материале без якоря на прежнюю кличку", 2, number=6241)
+    event.body = BODY_AHEAD
+    lines = editorial.storylines([event], prof.editorial, UNTIL)
+    finding = digest.story_board(prof, lines, UNTIL - timedelta(days=7), UNTIL)["scenes"][0]["findings"][0]
+    assert finding["unverified"].startswith("Вживую — следующий стенд")
+    assert "следующий стенд" not in finding["description"]
+
+    copy = {event.id: {"text": "Робот учится называть человека по его делам"}}
+    proofread = dict(prof.editorial, event_copy=copy)
+    lines = editorial.storylines([event], proofread, UNTIL)
+    prof.editorial["event_copy"] = copy
+    finding = digest.story_board(prof, lines, UNTIL - timedelta(days=7), UNTIL)["scenes"][0]["findings"][0]
+    assert finding == {"id": event.id, "title": "Робот учится называть человека по его делам", "confirmed": True}

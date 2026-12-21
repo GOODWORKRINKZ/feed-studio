@@ -9,6 +9,7 @@
    (затухание с полупериодом `half_life_days`), вес темы из профиля, минус уже показанное.
 4. **Находки** сюжета — очищенные от жаргона формулировки самых свежих новинок, без повторов;
    к каждой — суть из описания события (`gist`), чтобы писатель понял смысл заголовка-загадки.
+   Что автор назвал непроверенным (`unverified`) — отдельно от сути: ожидание не выдаётся за результат.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Dict, Iterable, List, Optional, Sequence
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import checks
 from .events import Event
@@ -74,10 +75,38 @@ _MD_FENCE = re.compile(r"```.*?(?:```|$)", re.S)
 _MD_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
 _MD_MARK = re.compile(r"\*\*|__|~~")
 _URL = re.compile(r"https?://\S+")
-_VERSION_ANY = re.compile(r"\bv?\d+\.\d+\.\d+\b|→|->")
+_VERSION = re.compile(r"\bv?\d+\.\d+\.\d+\b")
+_ARROW = re.compile(r"\s*(?:→|->)\s*")
 _PAREN = re.compile(r"\s*\(([^()]*)\)")
 # скобка-кухня: код, латиница, ссылки, время «04:09Z» — пример в кавычках по-русски остаётся
 _PAREN_KITCHEN = re.compile(r"`|#\d|[A-Za-z]{2,}|\d{1,2}:\d{2}")
+
+
+# Оговорка автора «что не проверено» — не суть события. В сути она читается как свершившееся: строку «Вживую —
+# следующий стенд: сантехник получает кличку по делам» писатель пересказал как «на стенде это уже работает»
+# (проба сюжета 21.12; раздел «Не проверено» есть у 27 из 184 feat-PR недели). Оговорка идёт писателю отдельным полем.
+_UNVERIFIED_HEAD = re.compile(r"^#{1,6}\s*(?:что\s+|чего\s+)?(?:ещё\s+)?не\s+провер", re.IGNORECASE)
+_LIVE_LINE = re.compile(r"^(?:вживую|живая(?:\s+(?:проверка|выкатка))?)\b[^—–:]{0,40}[—–:]", re.IGNORECASE)
+_AHEAD = re.compile(
+    r"следующ|после\s+(?:выкатк|сборк|влити|слияни|пина)|провер(?:ю|им|ит|ят)\b|ожида|закрою|не\s+провер", re.IGNORECASE
+)
+_BULLET = re.compile(r"^(?:[-*•]|\d+[.)])\s+")
+
+
+def _split_unverified(body: str) -> Tuple[str, str]:
+    """(описание без оговорок, оговорки): раздел «Не проверено…» целиком и строки «Вживую — следующий стенд…»."""
+    kept: List[str] = []
+    unverified: List[str] = []
+    in_section = False
+    for raw in _MD_FENCE.sub("", _HTML_COMMENT.sub("", body or "")).splitlines():
+        line = raw.strip()
+        if line.startswith("#"):
+            in_section = bool(_UNVERIFIED_HEAD.match(line))
+            continue
+        bare = _MD_MARK.sub("", _BULLET.sub("", line))
+        ahead = _LIVE_LINE.match(bare) and _AHEAD.search(bare)
+        (unverified if in_section or ahead else kept).append(raw)
+    return "\n".join(kept), "\n".join(unverified)
 
 
 def gist(body: str, rules=(), allowed_latin: Sequence[str] = (), limit: int = 300) -> str:
@@ -86,18 +115,32 @@ def gist(body: str, rules=(), allowed_latin: Sequence[str] = (), limit: int = 30
     Заголовок бывает загадкой («„куда ещё“ видит свободные места»), смысл — в описании
     («места карты, где робот ещё не был»). Берутся первые понятные пункты: строки с версиями
     и запретами кухни пропускаются, код, ссылки и скобки с кухней вырезаются, строка с латиницей
-    больше двух слов — пропускается. Итог не длиннее `limit` знаков."""
+    больше двух слов — пропускается. Оговорки «не проверено» в суть не входят (см. `unverified`).
+    Итог не длиннее `limit` знаков."""
+    return _readable(_split_unverified(body)[0], rules, allowed_latin, limit)
+
+
+def unverified(body: str, rules=(), allowed_latin: Sequence[str] = (), limit: int = 220) -> str:
+    """Что автор события сам назвал непроверенным — писателю, чтобы не выдал ожидание за результат.
+
+    Источник — раздел «Не проверено…» и строки «Вживую — следующий стенд: …», «Живая проверка — после выкатки».
+    Чистка та же, что у сути, кроме стрелок: «после выкатки: „мы наедине“ → фраза доходит» — ожидание, а не смена
+    версии, строка остаётся. Пусто — оговорок нет или в них один код."""
+    return _readable(_split_unverified(body)[1], rules, allowed_latin, limit, arrows=True)
+
+
+def _readable(text: str, rules, allowed_latin: Sequence[str], limit: int, arrows: bool = False) -> str:
     allowed = {word.lower() for word in allowed_latin}
-    text = _MD_FENCE.sub("", _HTML_COMMENT.sub("", body or ""))
     pieces: List[str] = []
     for raw in text.splitlines():
         line = raw.strip()
         if not line or line.startswith(("#", "|", ">", "<")):
             continue
-        line = re.sub(r"^(?:[-*•]|\d+[.)])\s+", "", line)
+        line = _BULLET.sub("", line)
         line = _URL.sub("", _MD_LINK.sub(r"\1", line))
-        if _VERSION_ANY.search(line):
+        if _VERSION.search(line) or (_ARROW.search(line) and not arrows):
             continue
+        line = _ARROW.sub(" — ", line)
         line = _REFS.sub("", line)
         line = _PAREN.sub(lambda m: "" if _PAREN_KITCHEN.search(m.group(1)) else m.group(0), line)
         line = _MD_MARK.sub("", _CODE.sub("", line))
@@ -188,6 +231,7 @@ class Storyline:
     thread: Optional[str] = None
     media: List[str] = field(default_factory=list)
     notes: Dict[str, str] = field(default_factory=dict)  # находка -> суть из описания события (для писателя)
+    unverified: Dict[str, str] = field(default_factory=dict)  # находка -> что автор назвал непроверенным
     finding_ids: Dict[str, str] = field(default_factory=dict)
 
     def per_day(self, days: Sequence[str]) -> List[int]:
@@ -325,6 +369,9 @@ def storylines(
             note = gist(event.body, rules, allowed_latin)
             if note:
                 line.notes[phrase] = note
+            caveat = unverified(event.body, rules, allowed_latin)
+            if caveat:
+                line.unverified[phrase] = caveat
             if len(line.highlights) >= max_highlights:
                 break
         result.append(line)
