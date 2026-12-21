@@ -55,8 +55,11 @@ def _findings(line: Storyline, phrases: Sequence[str], event_copy: dict) -> List
         item = {"id": identifier, "title": phrase}
         if event_copy.get(identifier, {}).get("text") == phrase:
             item["confirmed"] = True
-        elif line.notes.get(phrase):
-            item["description"] = line.notes[phrase]
+        else:  # проверенную фразу вычитал человек — степень готовности в ней уже верная
+            if line.notes.get(phrase):
+                item["description"] = line.notes[phrase]
+            if line.unverified.get(phrase):
+                item["unverified"] = line.unverified[phrase]
         items.append(item)
     return items
 
