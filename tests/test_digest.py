@@ -92,6 +92,19 @@ def test_a_proofread_phrase_leads_the_story_before_fresher_core_pins():
     assert dialog.highlights == ["На остановках экскурсии робот поворачивается к гостям", "Слова песни человека как есть"]
 
 
+def test_the_first_commit_scope_picks_the_topic():
+    """«feat(quest,voice): …» — про мостик (первая область), а не про голос, хотя голос в профиле стоит раньше."""
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    topics = editorial.topics_from_profile(prof.editorial)
+    quest = ev("feat(quest,voice): «ГОЛОВА» — счёт гостей у разворота к людям", 2, number=6301)
+    ceiling = ev("feat(sim,vision): метки потолка для консоли", 3, number=5888)
+    voice = ev("fix(voice,vision): остановка без ошибки — узел звука и сторож камеры", 4, number=6050)
+    groups = editorial.assign([quest, ceiling, voice], topics)
+    assert [event.id for event in groups["bridge"]] == ["e6301"]
+    assert [event.id for event in groups["sim"]] == ["e5888"]
+    assert [event.id for event in groups["voice"]] == ["e6050"]
+
+
 def test_storylines_rank_fresh_features_and_skip_closed_issue_highlights():
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     events = [
