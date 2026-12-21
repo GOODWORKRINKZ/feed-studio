@@ -40,11 +40,28 @@ def test_kitchen_and_foreign_numbers_are_refused_then_code_text_stays():
         return json.dumps(bad, ensure_ascii=False)
 
     board, report = writer.rewrite(prof(), BOARD, call=call)
-    assert report["writer"] == "code" and len(calls) == 2
+    assert report["writer"] == "code" and len(calls) == writer.ATTEMPTS
     assert "В прошлом ответе были ошибки" in calls[1]
     assert board["scenes"][1]["title"] == BOARD["scenes"][1]["title"]
     joined = " ".join(report["problems"])
     assert "версия" in joined and "500" in joined
+
+
+def test_the_third_attempt_saves_the_model_text():
+    """Две неудачи подряд — ещё не текст кода: третья попытка с причинами второй (сухой прогон 20.12)."""
+    bad = json.loads(json.dumps(GOOD))
+    bad["stories"][0]["title"] = "Ядро 0.7.168 и PR #6283"
+    answers = [bad, bad, GOOD]
+    prompts = []
+
+    def call(prompt, config):
+        prompts.append(prompt)
+        return json.dumps(answers[len(prompts) - 1], ensure_ascii=False)
+
+    board, report = writer.rewrite(prof(), BOARD, call=call)
+    assert report["writer"] == "model" and report["attempts"] == 3 and report["fixed"]
+    assert len(prompts) == 3 and "В прошлом ответе были ошибки" in prompts[2]
+    assert board["scenes"][1]["title"] == "Робот подъезжает к человеку"
 
 
 def test_a_word_mixing_two_alphabets_goes_back_to_the_model_and_marks_the_draft():

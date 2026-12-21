@@ -431,14 +431,19 @@ def apply(board: dict, result: dict, profile) -> dict:
     return out
 
 
+# Попыток писателя. Две бывало мало: на сыром заголовке пина модель дважды подряд не укладывала пункты в лимит
+# (сухой прогон 20.12), и в черновик шёл текст кода. Каждая следующая попытка получает причины прошлой.
+ATTEMPTS = 3
+
+
 def rewrite(profile, board: dict, call: Optional[Callable[[str, dict], str]] = None) -> Tuple[dict, dict]:
-    """(раскадровка, отчёт). Без настроенного писателя или при двух неудачах — раскадровка кода как есть."""
+    """(раскадровка, отчёт). Без настроенного писателя или после ``ATTEMPTS`` неудач — раскадровка кода как есть."""
     config = profile.editorial.get("writer")
     if not config:
         return board, {"writer": "code", "reason": "писатель не настроен в профиле"}
     call = call or call_chat
     problems: List[str] = []
-    for attempt in (1, 2):
+    for attempt in range(1, ATTEMPTS + 1):
         earlier = problems
         try:
             result = parse(call(build_prompt(profile, board, problems), config))
@@ -448,7 +453,7 @@ def rewrite(profile, board: dict, call: Optional[Callable[[str, dict], str]] = N
         problems = validate(result, board, profile)
         if not problems:
             report = {"writer": "model", "attempts": attempt}
-            if earlier:  # что модель исправила со второй попытки — видно в журнале крона
+            if earlier:  # что модель исправила с повторной попытки — видно в журнале крона
                 report["fixed"] = earlier[:6]
             return apply(board, result, profile), report
     return board, {"writer": "code", "reason": "модель не прошла проверку", "problems": problems[:12]}
