@@ -225,13 +225,26 @@ def _similar(a: str, b: str) -> bool:
     return len(wa & wb) / min(len(wa), len(wb)) >= 0.6
 
 
+def _by_first_scope(event: Event, topics: Sequence[Topic]) -> Optional[Topic]:
+    """Тема по ПЕРВОЙ области коммита, у которой она есть: главная область пишется первой.
+
+    Раньше брали первую тему профиля, у которой нашлась любая из областей: «feat(quest,voice): «ГОЛОВА» — счёт
+    гостей» уходил в «голос», потому что тема голоса в профиле стоит раньше мостика.
+    """
+    for scope in event.scopes:
+        topic = next((t for t in topics if scope in t.scopes), None)
+        if topic:
+            return topic
+    return None
+
+
 def assign(events: Iterable[Event], topics: Sequence[Topic]) -> Dict[str, List[Event]]:
-    """Тема события: предмет в заголовке (``subjects``), затем область коммита, затем слова — первая подходящая."""
+    """Тема события: предмет в заголовке (``subjects``), затем области коммита по порядку, затем слова."""
     groups: Dict[str, List[Event]] = {topic.id: [] for topic in topics}
     groups["other"] = []
     for event in events:
         topic = next((t for t in topics if t.matches_subject(event)), None)
-        topic = topic or next((t for t in topics if t.matches_scope(event)), None)
+        topic = topic or _by_first_scope(event, topics)
         topic = topic or next((t for t in topics if t.matches_words(event)), None)
         groups[topic.id if topic else "other"].append(event)
     return groups
