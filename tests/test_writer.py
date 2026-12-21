@@ -64,6 +64,55 @@ def test_the_third_attempt_saves_the_model_text():
     assert board["scenes"][1]["title"] == "Робот подъезжает к человеку"
 
 
+LONG_POINT = "Кличка с каждым делом становится обоснованнее и застывает после четвёртой встречи"
+
+
+def test_a_point_a_few_characters_too_long_is_trimmed_instead_of_dropping_the_model_text():
+    """Проба 21.12: три попытки, в последней не так только «points[0]: 76 знаков, нужно ≤ 70» — и в черновик шёл сырой
+    заголовок PR. Пункт подрезает код, текст модели остаётся."""
+    assert len(LONG_POINT) == 81 and len(LONG_POINT) > writer.LIMITS["point"]
+    long = json.loads(json.dumps(GOOD))
+    long["stories"][0]["points"][0] = LONG_POINT
+    calls = []
+
+    def call(prompt, config):
+        calls.append(prompt)
+        return json.dumps(long, ensure_ascii=False)
+
+    board, report = writer.rewrite(prof(), BOARD, call=call)
+    assert len(calls) == writer.ATTEMPTS, "сначала модель сама получает все попытки"
+    assert report == {"writer": "model", "attempts": 3, "trimmed": ["stories[0].points[0]: 81 знаков, нужно ≤ 70"]}
+    assert board["scenes"][1]["title"] == "Робот подъезжает к человеку"
+    assert board["scenes"][1]["points"][0] == "Кличка с каждым делом становится обоснованнее и застывает…"
+    assert board["scenes"][1]["points"][1] == "Едет следом, пока не скажут «стой»"
+
+
+def test_fit_cuts_on_a_word_and_leaves_no_hanging_preposition():
+    assert writer.fit("Короткая строка", 70) == "Короткая строка"
+    cut = writer.fit(LONG_POINT, 70)
+    assert cut == "Кличка с каждым делом становится обоснованнее и застывает…" and len(cut) <= 70
+    assert writer.fit("Робот подъезжает к человеку и встаёт к нему лицом", 24) == "Робот подъезжает…"
+
+
+def test_trimming_does_not_save_an_answer_with_other_mistakes_or_a_far_too_long_point():
+    kitchen = json.loads(json.dumps(GOOD))
+    kitchen["stories"][0]["points"][0] = LONG_POINT
+    kitchen["stories"][0]["title"] = "Ядро 0.7.168 и PR #6283"
+    board, report = writer.rewrite(prof(), BOARD, call=lambda prompt, config: json.dumps(kitchen, ensure_ascii=False))
+    assert report["writer"] == "code" and board["scenes"][1]["title"] == BOARD["scenes"][1]["title"]
+
+    huge = json.loads(json.dumps(GOOD))
+    huge["stories"][0]["points"][0] = LONG_POINT + " и ещё раз после пятой встречи"
+    assert len(huge["stories"][0]["points"][0]) > writer.LIMITS["point"] * (1 + writer.TRIM_SHARE)
+    board, report = writer.rewrite(prof(), BOARD, call=lambda prompt, config: json.dumps(huge, ensure_ascii=False))
+    assert report["writer"] == "code" and "знаков, нужно ≤ 70" in report["problems"][0]
+
+    title = json.loads(json.dumps(GOOD))
+    title["stories"][0]["title"] = "Робот подъезжает к человеку, которого назвали по имени, и встаёт к нему лицом"
+    board, report = writer.rewrite(prof(), BOARD, call=lambda prompt, config: json.dumps(title, ensure_ascii=False))
+    assert report["writer"] == "code", "заголовок с многоточием читается как обрыв — его код не подрезает"
+
+
 def test_a_word_mixing_two_alphabets_goes_back_to_the_model_and_marks_the_draft():
     rules = checks.compile_rules()
     assert checks.problems("а лиidar помогает понять", rules) == ["слово из двух алфавитов: «лиidar»"]
