@@ -11,11 +11,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # как на хосте студии robbox (Ubuntu 22.04): Pillow 9.0.1, numpy 1.21
+          # как на хосте студии robbox (Ubuntu 22.04): Pillow 9.0.1, numpy 1.21, OpenCV 4.5.4 (модель YuNet 2022mar)
           - python: "3.10"
-            pins: "pillow==9.0.1 numpy==1.21.5"
+            pins: "pillow==9.0.1 numpy==1.21.5 opencv-python-headless==4.5.4.60"
           - python: "3.12"
-            pins: "pillow numpy"
+            pins: "pillow numpy opencv-python-headless"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

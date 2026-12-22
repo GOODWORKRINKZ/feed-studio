@@ -17,7 +17,7 @@
 | Источники | `feedstudio/sources/` | GitHub (влитые PR с описанием, закрытые issue, прогоны, коммиты), папка с фото и видео (EXIF-время), JSONL — всё в события одного вида |
 | Редакция | `feedstudio/editorial.py` | события → сюжеты по темам профиля (или авто-темы по областям коммитов); кухня (сборки, пины, CI) — не тема; сила = новинки + свежесть + вес темы − уже показанное; находки без жаргона и суть из описаний (`gist`) |
 | Дайджест и сюжет | `feedstudio/digest.py` | `weekly_board` — 3 сильнейших сюжета недели; `story_board` — один сюжет вглубь: хук-клип, деталь (2 клипа друг под другом) или схема/график, финал |
-| Медиатека клипов | `feedstudio/library.py`, `profiles/<id>/media/library.json` + `library.json` в корне медиатеки | отрезки записей с темами, датой и приватностью; новые видео из `incoming/` режутся сами — главы по `<видео>.srt`, без них по склейкам — и ждут решения человека (`privacy: check` → `ok`); в ролик — только `ok`, звук не берётся никогда |
+| Медиатека клипов | `feedstudio/library.py`, `profiles/<id>/media/library.json` + `library.json` в корне медиатеки | отрезки записей с темами, датой и приватностью; новые видео из `incoming/` режутся сами — главы по `<видео>.srt`, без них по склейкам — и ждут решения человека (`privacy: check` → `ok`); в ролик — только `ok`, звук не берётся никогда. Клип «только без лица» (`feedstudio/faces.py`): лица закрыты клетками, в ролик и на лист идёт только размытая копия, её тоже разрешает человек |
 | Журнал показанного | `feedstudio/ledger.py` | что уже ушло: тема 6 суток со штрафом, клип 21 сутки не повторяется |
 | Писатель | `feedstudio/writer.py` | модель переписывает события живым языком по узкой JSON-схеме; описание даётся при своём событии, заголовок PR — лишь для справки; после трёх неудач (`writer.ATTEMPTS`) остаётся текст кода, который тоже проходит проверку для читателя |
 | Ролик из съёмки | `feedstudio/reel.py` | папка фото и видео → вертикальный ролик: клипы на весь кадр, заголовок и подписи на плашках, финал с логотипом и контактом; без сети и модели |
@@ -54,6 +54,8 @@ python -m feedstudio.cli ledger add board.json --ledger ledger.json --kind story
 # медиатека: новые видео -> клипы на проверку (+ лист кадров), решение человека, контрольный лист
 python -m feedstudio.cli library-scan --profile profiles/robbox/profile.json --media /path/to/media --sheet new.jpg [--json]
 python -m feedstudio.cli library-set --media /path/to/media --id <клип> --privacy ok
+# клип «только без лица»: лица в клетку (YuNet, OpenCV), копия в <медиатека>/blurred/; --off — убрать копию
+python -m feedstudio.cli library-blur --media /path/to/media --id <клип> [--json]
 python -m feedstudio.cli library-check --profile profiles/robbox/profile.json --media /path/to/media --out sheet.jpg --all --full
 python -m pytest
 ```

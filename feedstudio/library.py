@@ -7,6 +7,9 @@
 Медиатека пополняется на месте: `scan` находит новые видео в папках корня (запись шлема, ролик
 владельца) и режет их на окна по смене сцен — клипы `privacy: check` пишутся в `library.json`
 в корне медиатеки (поверх профиля); в пост они пойдут, когда человек поставит `ok` (`update`).
+
+Клип «только без лица» (`blur`): лица в отрезке закрыты клетками (`faces`), копия лежит в
+`<медиатека>/blurred/`, и с этой отметкой в ролик и на контрольный лист идёт только копия.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ class Clip:
     event_ids: List[str] = field(default_factory=list)  # точная привязка к событию, не тема
     location: str = ""  # hil — только при явной отметке автора записи
     date_basis: str = ""  # received — дата загрузки, а не съёмки
+    blur: str = ""  # копия отрезка с лицами в клетку (от корня медиатеки); есть — исходник в ролик не идёт
 
     @property
     def day(self) -> date:
@@ -45,10 +49,17 @@ class Clip:
         """Связи только с фактами, которые действительно попали в сценарий."""
         return sorted(set(self.event_ids or ()) & set(event_ids))
 
+    def source(self, root: Path) -> Tuple[Path, float]:
+        """Что показывать: файл и начало отрезка. У клипа «без лица» — только размытая копия с нуля."""
+        if self.blur:
+            return Path(root) / self.blur, 0.0
+        return Path(root) / self.file, self.start
+
     def video_spec(self, root: Path, event_ids: Iterable[str] = ()) -> dict:
         linked = self.matches(event_ids)
+        path, start = self.source(root)
         return {
-            "path": str((Path(root) / self.file).resolve()), "start": self.start, "len": self.len,
+            "path": str(path.resolve()), "start": start, "len": self.len,
             "reference": {"kind": "linked" if linked else "illustration", "date": self.date,
                           "event_ids": linked, "location": self.location,
                           **({"date_basis": self.date_basis} if self.date_basis else {})},
@@ -80,7 +91,7 @@ def usable(
             continue
         if not first <= clip.day <= until.date():
             continue
-        if root is not None and not (Path(root) / clip.file).is_file():
+        if root is not None and not clip.source(root)[0].is_file():
             continue
         out.append((clip.day, -index, clip))
     out.sort(key=lambda row: (row[0], row[1]), reverse=True)
@@ -327,3 +338,43 @@ def update(root: Path, clip_id: str, privacy: Optional[str] = None, title: Optio
             _save_local(Path(root), items)
             return item
     raise KeyError(f"клипа {clip_id!r} нет в {local_path(root)}")
+
+
+BLURRED = "blurred"  # папка размытых копий в корне медиатеки
+
+
+def blur(root: Path, clip_id: str, render=None, off: bool = False) -> dict:
+    """Клип «только без лица»: размытая копия отрезка в `<медиатека>/blurred/<id>.mp4` и отметка `blur`.
+
+    Приватность не меняется: `ok`, данный исходнику, остаётся и для копии (в ней скрыто больше), а `check`
+    и `no` ждут, пока человек посмотрит копию. `off` убирает копию и возвращает клип на проверку —
+    разрешение могло быть дано только размытому отрезку. Возвращает запись клипа и счёт кадров."""
+    root = Path(root)
+    items = _items(local_path(root))
+    item = next((entry for entry in items if entry["id"] == clip_id), None)
+    if item is None:
+        raise KeyError(f"клипа {clip_id!r} нет в {local_path(root)}")
+    target = root / BLURRED / f"{_SLUG.sub('-', clip_id.lower()).strip('-') or 'clip'}.mp4"
+    if off:
+        if item.pop("blur", ""):
+            item["privacy"] = "check"
+        item.pop("blur_stats", None)
+        target.unlink(missing_ok=True)
+        _save_local(root, items)
+        return {"clip": item, "stats": {}}
+    if render is None:
+        from . import faces
+
+        render = faces.blur_window
+    partial = target.with_name(f".{target.stem}.partial.mp4")
+    partial.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        stats = render(root / item["file"], float(item["start"]), float(item["len"]), partial)
+        partial.replace(target)
+    finally:
+        partial.unlink(missing_ok=True)
+    item["blur"] = target.relative_to(root).as_posix()
+    item["blur_stats"] = {key: stats[key] for key in ("detector", "frames", "faces_frames", "blurred_frames", "faces_max")
+                          if key in stats}
+    _save_local(root, items)
+    return {"clip": item, "stats": stats}
