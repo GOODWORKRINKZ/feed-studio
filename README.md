@@ -56,6 +56,8 @@ python -m feedstudio.cli library-scan --profile profiles/robbox/profile.json --m
 python -m feedstudio.cli library-set --media /path/to/media --id <клип> --privacy ok
 # клип «только без лица»: лица в клетку (YuNet, OpenCV), копия в <медиатека>/blurred/; --off — убрать копию
 python -m feedstudio.cli library-blur --media /path/to/media --id <клип> [--json]
+# облако точек (PLY) -> вертикальный ролик: orbit — круг с точки съёмки и облёт сверху, fly — полёт мухи по комнате
+python -m feedstudio.cli cloud scan.ply out.mp4 [--style orbit|fly] [--seed N] [--seconds 15] [--title …] [--brand brand.json]
 python -m feedstudio.cli library-check --profile profiles/robbox/profile.json --media /path/to/media --out sheet.jpg --all --full
 python -m pytest
 ```
