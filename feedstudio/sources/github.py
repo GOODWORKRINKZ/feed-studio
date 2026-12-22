@@ -18,6 +18,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Iterable, List, Optional, Sequence
 
@@ -27,6 +28,7 @@ API = "https://api.github.com/"
 ATTEMPTS = 4  # запрос и три повтора
 PAUSES = (5, 20, 60)  # секунд перед вторым, третьим и четвёртым заходом
 MAX_WAIT = 90  # лимит GitHub дольше этого не ждём: выпуск сообщит о сбое, а не повиснет
+STEP_WORKERS = 8  # параллельных запросов шагов прогона (skip_steps)
 TRANSIENT_CODES = {429, 500, 502, 503, 504}
 _sleep = time.sleep  # тесты подменяют
 
@@ -147,25 +149,25 @@ def workflow_runs(repo: str, workflow_name: str, since: datetime, until: datetim
     match = [flow for flow in flows if flow["name"] == workflow_name]
     if not match:
         return []
-    events = []
+    counted = []
     page = 1
     while True:
         data = _get(f"repos/{repo}/actions/workflows/{match[0]['id']}/runs?created={since:%Y-%m-%d}..{until:%Y-%m-%d}&per_page=100&page={page}")
         runs = data.get("workflow_runs", [])
-        for run in runs:
-            if conclusion and run.get("conclusion") != conclusion:
-                continue
-            if skip_steps and _ran_step(repo, run["id"], skip_steps):
-                continue
-            events.append(Event(
-                id=f"gh:{repo}:run:{run['id']}", kind="run", at=parse_time(run["created_at"]), title=workflow_name,
-                url=run["html_url"], source=f"Actions «{workflow_name}», прогон {run['id']}", labels=[workflow_name],
-                numbers={"run": 1},
-            ))
+        counted += [run for run in runs if not conclusion or run.get("conclusion") == conclusion]
         if len(runs) < 100:
             break
         page += 1
-    return events
+    if skip_steps and counted:
+        # сотня прогонов за неделю — сотня запросов шагов: параллельно, иначе это лишняя минута выпуска
+        with ThreadPoolExecutor(max_workers=STEP_WORKERS) as pool:
+            skipped = list(pool.map(lambda run: _ran_step(repo, run["id"], skip_steps), counted))
+        counted = [run for run, skip in zip(counted, skipped) if not skip]
+    return [Event(
+        id=f"gh:{repo}:run:{run['id']}", kind="run", at=parse_time(run["created_at"]), title=workflow_name,
+        url=run["html_url"], source=f"Actions «{workflow_name}», прогон {run['id']}", labels=[workflow_name],
+        numbers={"run": 1},
+    ) for run in counted]
 
 
 def commits(repo: str, since: datetime, until: datetime, branch: str = "") -> List[Event]:
