@@ -1,5 +1,6 @@
 """Редакция и дайджест: кухня не тема, сюжеты по профилю, тексты без кухни, раскадровка собирается."""
 
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -250,3 +251,23 @@ def test_story_scene_carries_the_unverified_part_but_not_for_a_proofread_phrase(
     prof.editorial["event_copy"] = copy
     finding = digest.story_board(prof, lines, UNTIL - timedelta(days=7), UNTIL)["scenes"][0]["findings"][0]
     assert finding == {"id": event.id, "title": "Робот учится называть человека по его делам", "confirmed": True}
+
+
+def test_a_bold_on_robot_not_verified_line_is_a_caveat_not_the_gist():
+    """#6988 (22.12): «**На роботе не проверено** — после выкатки…» шло в суть события как свершившееся."""
+    body = ("Свой синт-трек заказа меняет вариации каждые 16 тактов.\n\n"
+            "**На роботе не проверено** — после выкатки: «включи клубняк» → вариаций за проход: N.")
+    kept, unverified = editorial._split_unverified(body)
+    assert "не проверено" not in kept and "На роботе не проверено" in unverified
+    assert editorial._split_unverified("Не проверено вживую: подъезд к двери.")[1], "и без выделения"
+    assert not editorial._split_unverified("Проверено на стенде: 4/4.")[1]
+
+
+def test_robbox_copy_of_the_live_club_track_says_which_words_turn_it_on():
+    """Зуб 22.12: «включи клубняк» играет готовый трек, живой синтез — со словами «вживую» / «на синтезаторе»."""
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    copy = prof.editorial["event_copy"]["gh:krikz/rob_box_project:pr:6988"]
+    assert "вживую" in copy["text"] and "на синтезаторе" in copy["text"]
+    pattern = re.compile(copy["avoid"][0][0])
+    assert pattern.search("«Включи клубняк» тоже живой")
+    assert not pattern.search("Включи клубняк вживую — и робот играет на синтезаторе")

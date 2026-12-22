@@ -98,10 +98,13 @@ _AHEAD = re.compile(
     r"следующ|после\s+(?:выкатк|сборк|влити|слияни|пина)|провер(?:ю|им|ит|ят)\b|ожида|закрою|не\s+провер", re.IGNORECASE
 )
 _BULLET = re.compile(r"^(?:[-*•]|\d+[.)])\s+")
+# строка, которая сама начинается с оговорки: «**На роботе не проверено** — после выкатки…» (#6988, 22.12)
+_UNVERIFIED_LINE = re.compile(r"^(?:на\s+(?:роботе|стенде|железе)\s+|вживую\s+|ещё\s+)?не\s+провер", re.IGNORECASE)
 
 
 def _split_unverified(body: str) -> Tuple[str, str]:
-    """(описание без оговорок, оговорки): раздел «Не проверено…» целиком и строки «Вживую — следующий стенд…»."""
+    """(описание без оговорок, оговорки): раздел «Не проверено…» целиком, строки «Вживую — следующий стенд…» и строки,
+    которые начинаются с «На роботе не проверено»."""
     kept: List[str] = []
     unverified: List[str] = []
     in_section = False
@@ -111,7 +114,7 @@ def _split_unverified(body: str) -> Tuple[str, str]:
             in_section = bool(_UNVERIFIED_HEAD.match(line))
             continue
         bare = _MD_MARK.sub("", _BULLET.sub("", line))
-        ahead = _LIVE_LINE.match(bare) and _AHEAD.search(bare)
+        ahead = (_LIVE_LINE.match(bare) and _AHEAD.search(bare)) or _UNVERIFIED_LINE.match(bare)
         (unverified if in_section or ahead else kept).append(raw)
     return "\n".join(kept), "\n".join(unverified)
 
