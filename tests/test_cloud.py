@@ -114,3 +114,13 @@ def test_a_caption_without_a_brand_font_does_not_crash():
     frame = Image.new("RGB", (108, 192))
     out = cloud.caption(frame, 14.9, 15.0, "Мастерская в 3D", "по точкам скана", None)
     assert out.size == frame.size
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="нет ffmpeg")
+def test_frames_drawn_by_processes_are_the_same_video(tmp_path):
+    ply = cloud.write_ply(tmp_path / "scan.ply", room(step=0.2))
+    one = cloud.render(ply, tmp_path / "one.mp4", seconds=0.4, fps=10, size=(108, 192), workers=1)
+    two = cloud.render(ply, tmp_path / "two.mp4", seconds=0.4, fps=10, size=(108, 192), workers=2)
+    assert one == two and one["frames"] == 4
+    first = (tmp_path / "one.cover.jpg").read_bytes()
+    assert first == (tmp_path / "two.cover.jpg").read_bytes(), "последний кадр тот же"

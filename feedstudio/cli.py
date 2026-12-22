@@ -528,7 +528,7 @@ def cmd_cloud(args) -> int:
         brand = load_brand(args.brand)
         font_path, accent = brand.font, tuple(brand.hot if args.accent == "hot" else brand.accent)
     stats = cloud.render(args.ply, args.out, seconds=args.seconds, title=args.title, subtitle=args.subtitle,
-                         font_path=font_path, accent=accent, crf=args.crf)  # fmt: skip
+                         font_path=font_path, accent=accent, crf=args.crf, workers=args.workers)  # fmt: skip
     line = json.dumps(stats, ensure_ascii=False)
     if args.json:
         Path(args.json).write_text(line + "\n", encoding="utf-8")
@@ -568,6 +568,7 @@ def main(argv=None) -> int:
     c.add_argument("--brand", type=Path, help="шрифт и цвет подписи — из бренда канала")
     c.add_argument("--accent", choices=["accent", "hot"], default="accent")
     c.add_argument("--crf", type=int, default=20)
+    c.add_argument("--workers", type=int, default=4, help="процессов рисуют кадры; 1 — в одном процессе")
     c.add_argument("--json", type=Path, help="числа скана в файл: точек, размах, шаг, длительность")
     d = sub.add_parser("digest", help="лента -> сюжеты -> раскадровка дайджеста")
     d.add_argument("--profile", type=Path, required=True)

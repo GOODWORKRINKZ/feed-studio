@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import multiprocessing
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -281,10 +282,32 @@ def caption(frame: Image.Image, t: float, duration: float, title: str, subtitle:
 # --------------------------------------------------------------------------- ролик
 
 
+_JOB: Dict = {}  # то, что нужно процессу-рисовальщику: облако, числа скана, размеры, подписи
+
+
+def _setup(job: Dict) -> None:
+    _JOB.clear()
+    _JOB.update(job)
+
+
+def _frame(index: int) -> bytes:
+    """Кадр ``index`` целиком (1080×1920 RGB) — в процессе-рисовальщике или в главном при workers=1."""
+    job = _JOB
+    t = index / job["fps"]
+    eye, target, hfov, cut = camera(t, job["seconds"], job["info"])
+    small = Image.fromarray(draw(job["cloud"], eye, target, hfov, cut, job["info"]["voxel_m"], job["draw_size"], job["back"]))
+    frame = caption(small.resize(job["size"], Image.BILINEAR), t, job["seconds"], job["title"], job["subtitle"],
+                    job["font_path"], job["accent"])  # fmt: skip
+    return frame.tobytes()
+
+
 def render(ply: Path, out: Path, seconds: float = 15.0, fps: int = 30, size: Tuple[int, int] = (1080, 1920),
            title: str = "", subtitle: str = "", font_path: Optional[str] = None, accent: Sequence[int] = (255, 214, 102),
-           crf: int = 20, progress: Optional[Callable[[int, int], None]] = None) -> Dict:  # fmt: skip
-    """Ролик MP4 (H.264, yuv420p) и обложка ``<имя>.cover.jpg`` — последний кадр с подписью. Возвращает числа скана."""
+           crf: int = 20, progress: Optional[Callable[[int, int], None]] = None, workers: int = 1) -> Dict:  # fmt: skip
+    """Ролик MP4 (H.264, yuv420p) и обложка ``<имя>.cover.jpg`` — последний кадр с подписью. Возвращает числа скана.
+
+    ``workers`` > 1 — кадры рисуют процессы (по порядку, ffmpeg получает их как обычно): скан мастерской на 4 ядрах
+    хоста студии рисовался 132 с в одном процессе."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("нет ffmpeg в PATH")
@@ -292,7 +315,9 @@ def render(ply: Path, out: Path, seconds: float = 15.0, fps: int = 30, size: Tup
     info = describe(cloud)
     width, height = size
     draw_size = (max(2, width // 2), max(2, height // 2))  # рисуем вдвое меньше и растягиваем: квадраты сливаются
-    back = background(*draw_size)
+    job = {"cloud": cloud, "info": info, "fps": fps, "seconds": seconds, "size": (width, height), "draw_size": draw_size,
+           "back": background(*draw_size), "title": title, "subtitle": subtitle, "font_path": font_path,
+           "accent": tuple(accent)}  # fmt: skip
     total = max(2, int(round(seconds * fps)))
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -300,22 +325,30 @@ def render(ply: Path, out: Path, seconds: float = 15.0, fps: int = 30, size: Tup
            "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p",
            "-movflags", "+faststart", str(out)]  # fmt: skip
     encoder = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    last = None
+    last = b""
+    pool = None
     try:
-        for index in range(total):
-            t = index / fps
-            eye, target, hfov, cut = camera(t, seconds, info)
-            small = Image.fromarray(draw(cloud, eye, target, hfov, cut, info["voxel_m"], draw_size, back))
-            frame = caption(small.resize((width, height), Image.BILINEAR), t, seconds, title, subtitle, font_path, accent)
-            encoder.stdin.write(frame.tobytes())
-            last = frame
+        if workers > 1:
+            methods = multiprocessing.get_all_start_methods()
+            context = multiprocessing.get_context("fork" if "fork" in methods else "spawn")
+            pool = context.Pool(workers, initializer=_setup, initargs=(job,))
+            frames = pool.imap(_frame, range(total), chunksize=4)
+        else:
+            _setup(job)
+            frames = map(_frame, range(total))
+        for index, data in enumerate(frames):
+            encoder.stdin.write(data)
+            last = data
             if progress:
                 progress(index + 1, total)
     finally:
+        if pool is not None:
+            pool.close()
+            pool.join()
         encoder.stdin.close()
         code = encoder.wait()
     if code != 0:
         raise RuntimeError(f"ffmpeg закончил с кодом {code}")
-    if last is not None:
-        last.save(out.with_name(out.stem + ".cover.jpg"), quality=88)
+    if last:
+        Image.frombytes("RGB", (width, height), last).save(out.with_name(out.stem + ".cover.jpg"), quality=88)
     return dict(info, seconds=round(total / fps, 2), frames=total)
