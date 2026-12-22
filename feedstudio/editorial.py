@@ -40,7 +40,14 @@ _VERSION_HEAD = re.compile(
     re.IGNORECASE,
 )
 _IDENT_HEAD = re.compile(r"^[A-Za-z_][\w./-]*(?:\s+v\d+)?\s*[—–-]\s+")
-_CODE = re.compile(r"`[^`]*`|\b[a-z]+_[a-z0-9_]+\b|\b[a-z]+[A-Z]\w*\b")
+# код: `…`, имя файла с путём (`scripts/hil/run_blind_step.sh`, `style_variety.py` — иначе от него оставалось
+# «—.py»), ключ командной строки (`--out`), snake_case и camelCase
+_CODE = re.compile(
+    r"`[^`]*`"
+    r"|(?:\b[\w.-]+/)*\b[\w-]+\.(?:py|sh|ya?ml|json|toml|md|txt|cfg|ini|cpp|hpp|cc|h|c|rs|go|ts|js|xml|urdf|sdf|csv)\b"
+    r"|(?<![\w-])--[a-z][\w-]*(?:/--[a-z][\w-]*)*"
+    r"|\b[a-z]+_[a-z0-9_]+\b|\b[a-z]+[A-Z]\w*\b"
+)
 _PIN_ONLY = re.compile(r"^(?:пин|pin|bump|обнов\w*\s+(?:ядр|пин))", re.IGNORECASE)
 _PIN_TAIL = re.compile(r"[;,]\s*(?:и\s+)?пин[^;]*$", re.IGNORECASE)
 _LATIN_WORD = re.compile(r"\b[A-Za-z][A-Za-z0-9-]{2,}\b")

@@ -23,6 +23,16 @@ def test_clean_subject_drops_versions_ids_and_refs():
     assert "пин" not in editorial.clean_subject("кличка по делам — пин ядра 0.7.155 и дела в материале")
 
 
+def test_clean_subject_drops_file_names_and_flags_whole():
+    """Имя файла снималось только до точки: в дайджесте 22.12 был пункт «Мера „разные треки внутри стиля“ —.py»."""
+    assert editorial.clean_subject("мера «разные треки внутри стиля» — style_variety.py (#6884)") == \
+        "Мера «разные треки внутри стиля»"
+    assert editorial.clean_subject("ступень 12 одной командой — scripts/hil/blind/run_blind_step.sh --out (#6931)") == \
+        "Ступень 12 одной командой"
+    assert editorial.clean_subject("pyspy --node — выбор по программе") == "Pyspy — выбор по программе"
+    assert editorial.clean_subject("сторож снимает цель за ~30 с, т.е. не бродит") == "Сторож снимает цель за ~30 с, т.е. не бродит"
+
+
 def test_pin_without_behaviour_is_kitchen_but_core_with_behaviour_is_not():
     kitchen = editorial.DEFAULT_KITCHEN_TYPES
     assert editorial.is_kitchen(ev("chore(dialog): пин ядра 0.7.153 -> 0.7.154"), kitchen, [])
