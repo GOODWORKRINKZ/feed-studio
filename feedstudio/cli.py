@@ -460,17 +460,18 @@ def contact_sheet(clips, media: Path, out: Path, full: bool = False, font_path: 
     rows = []
     with tempfile.TemporaryDirectory(prefix="fs_libcheck_") as tmp:
         for clip in clips:
+            path, start = clip.source(media)  # клип «без лица» — кадры размытой копии: человек видит то, что уйдёт
             edge = min(0.2, clip.len / 4)
-            moments = [clip.start + edge, clip.start + clip.len - edge]
+            moments = [start + edge, start + clip.len - edge]
             if full:
-                moments.insert(1, clip.start + clip.len / 2)
+                moments.insert(1, start + clip.len / 2)
             vf = "scale=320:-2" if full else "crop=iw:ih*0.24:0:ih*0.72,scale=380:-2"
             frames = []
             for index, moment in enumerate(moments):
                 frame_path = Path(tmp) / f"frame_{index}.jpg"
                 subprocess.run(
                     [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{moment:.2f}",
-                     "-i", str(media / clip.file), "-frames:v", "1", "-vf", vf, str(frame_path)],
+                     "-i", str(path), "-frames:v", "1", "-vf", vf, str(frame_path)],
                     check=True, stdin=subprocess.DEVNULL,
                 )
                 with Image.open(frame_path) as image:
@@ -487,7 +488,9 @@ def contact_sheet(clips, media: Path, out: Path, full: bool = False, font_path: 
         y = row * (height + 4)
         # номер строки крупно — им Шифу отвечает кнопкой «N: показывать»; id и окно — мелко
         draw.text((10, y + 6), str(row + 1), font=number_font, fill=(255, 220, 0))
-        draw.text((10, y + height - 34), f"{clip.id[:26]}\n{clip.privacy} {clip.start:.1f}+{clip.len:.1f}", fill=(220, 220, 220))
+        mark = " blur" if clip.blur else ""
+        draw.text((10, y + height - 34), f"{clip.id[:26]}\n{clip.privacy}{mark} {clip.start:.1f}+{clip.len:.1f}",
+                  fill=(220, 220, 220))
         for column, frame in enumerate(frames):
             sheet.paste(frame, (190 + column * (cell_w + 5), y))
     sheet.save(out)
@@ -518,6 +521,26 @@ def cmd_library_set(args) -> int:
     topics = [item for item in args.topics.split(",") if item] if args.topics is not None else None
     item = library.update(Path(args.media), args.id, privacy=args.privacy, title=args.title, topics=topics)
     print("клип:", json.dumps(item, ensure_ascii=False))
+    return 0
+
+
+def cmd_library_blur(args) -> int:
+    """Клип «только без лица»: лица в отрезке — в клетку, копия в `<медиатека>/blurred/`; `--off` — убрать копию."""
+    try:
+        result = library.blur(Path(args.media), args.id, off=args.off)
+    except (KeyError, ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"размытие клипа {args.id}: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False))
+        return 0
+    stats = result["stats"]
+    if args.off:
+        print(f"клип {args.id}: размытая копия убрана, privacy {result['clip']['privacy']}")
+        return 0
+    print(f"клип {args.id}: {result['clip']['blur']} — лица в {stats['faces_frames']} из {stats['frames']} кадров "
+          f"(закрыто {stats['blurred_frames']}, больше всего {stats['faces_max']} в кадре, {stats['detector']}, "
+          f"{stats['seconds']} с), privacy {result['clip']['privacy']}")
     return 0
 
 
@@ -642,9 +665,15 @@ def main(argv=None) -> int:
     lu.add_argument("--privacy", choices=list(library.PRIVACY))
     lu.add_argument("--title")
     lu.add_argument("--topics", help="темы через запятую (пусто — снять)")
+    lb = sub.add_parser("library-blur", help="клип «только без лица»: лица в клетку, копия в <медиатека>/blurred/")
+    lb.add_argument("--media", type=Path, required=True)
+    lb.add_argument("--id", required=True)
+    lb.add_argument("--off", action="store_true", help="убрать размытую копию; клип снова ждёт проверки")
+    lb.add_argument("--json", action="store_true", help="вывод одной строкой JSON: {clip, stats} — для скрипта студии")
     args = parser.parse_args(argv)
     commands = {
         "library-check": cmd_library_check, "library-scan": cmd_library_scan, "library-set": cmd_library_set,
+        "library-blur": cmd_library_blur,
         "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story,
         "ledger": cmd_ledger, "album": cmd_album, "reel": cmd_reel, "cloud": cmd_cloud,
     }
