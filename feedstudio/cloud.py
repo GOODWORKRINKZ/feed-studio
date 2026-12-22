@@ -259,8 +259,17 @@ def caption(frame: Image.Image, t: float, duration: float, title: str, subtitle:
     pen = ImageDraw.Draw(layer)
 
     def face(size: int):
-        return ImageFont.truetype(font_path, max(8, int(size * scale))) if font_path else ImageFont.load_default()
+        # без шрифта бренда — DejaVu; встроенный растровый шрифт Pillow 9 не умеет кириллицу (UnicodeEncodeError)
+        for candidate in (font_path, "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"):
+            if candidate:
+                try:
+                    return ImageFont.truetype(candidate, max(8, int(size * scale)))
+                except OSError:
+                    continue
+        return None
 
+    if face(46) is None:
+        return frame  # шрифта нет — ролик без подписи, а не падение
     a = int(255 * alpha)
     if title:
         pen.text((80 * scale, height * 0.76), title, font=face(92), fill=(*accent, a))

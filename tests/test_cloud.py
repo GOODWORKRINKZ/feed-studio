@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -91,7 +92,9 @@ def test_cli_renders_a_vertical_video_a_cover_and_the_numbers(tmp_path, capsys):
 
     cloud.render, saved = small, cloud.render
     try:
-        assert cli.main(["cloud", str(ply), str(out), "--title", "Мастерская в 3D", "--json", str(stats_path)]) == 0
+        brand = Path(__file__).resolve().parent.parent / "profiles" / "robbox" / "brand.json"
+        assert cli.main(["cloud", str(ply), str(out), "--title", "Мастерская в 3D", "--json", str(stats_path),
+                         "--brand", str(brand)]) == 0  # fmt: skip
     finally:
         cloud.render = saved
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height,pix_fmt", "-of", "json",
@@ -102,3 +105,12 @@ def test_cli_renders_a_vertical_video_a_cover_and_the_numbers(tmp_path, capsys):
     stats = json.loads(stats_path.read_text(encoding="utf-8"))
     assert stats["points"] > 1000 and stats["frames"] == 30
     assert "облако:" in capsys.readouterr().out
+
+
+def test_a_caption_without_a_brand_font_does_not_crash():
+    """Pillow 9 (хост студии): встроенный шрифт не умеет кириллицу — без шрифта бренда подпись DejaVu или её нет."""
+    from PIL import Image
+
+    frame = Image.new("RGB", (108, 192))
+    out = cloud.caption(frame, 14.9, 15.0, "Мастерская в 3D", "по точкам скана", None)
+    assert out.size == frame.size
