@@ -19,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Sequence
 
 from ..events import Event, parse_time, parse_title
 
@@ -132,7 +132,17 @@ def closed_issues(repo: str, since: datetime, until: datetime) -> List[Event]:
     return events
 
 
-def workflow_runs(repo: str, workflow_name: str, since: datetime, until: datetime, conclusion: str = "success") -> List[Event]:
+def _ran_step(repo: str, run_id: int, names: Sequence[str]) -> bool:
+    """В прогоне выполнился шаг с одним из этих имён (не пропущен): так видно, например, сухой прогон выкатки."""
+    jobs = _get(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
+    return any(step.get("name") in names and step.get("conclusion") not in (None, "skipped")
+               for job in jobs for step in job.get("steps", []))
+
+
+def workflow_runs(repo: str, workflow_name: str, since: datetime, until: datetime, conclusion: str = "success",
+                  skip_steps: Sequence[str] = ()) -> List[Event]:
+    """Успешные прогоны workflow. ``skip_steps`` — шаги, по которым прогон не считается (сухой прогон выкатки
+    успешен, но на робот ничего не ставит): для каждого прогона — один запрос его шагов."""
     flows = _get(f"repos/{repo}/actions/workflows?per_page=100").get("workflows", [])
     match = [flow for flow in flows if flow["name"] == workflow_name]
     if not match:
@@ -144,6 +154,8 @@ def workflow_runs(repo: str, workflow_name: str, since: datetime, until: datetim
         runs = data.get("workflow_runs", [])
         for run in runs:
             if conclusion and run.get("conclusion") != conclusion:
+                continue
+            if skip_steps and _ran_step(repo, run["id"], skip_steps):
                 continue
             events.append(Event(
                 id=f"gh:{repo}:run:{run['id']}", kind="run", at=parse_time(run["created_at"]), title=workflow_name,
@@ -194,6 +206,10 @@ def collect(spec: dict, since: datetime, until: datetime) -> List[Event]:
         events += closed_issues(repo, since, until)
     if "commits" in kinds:
         events += commits(repo, since, until, spec.get("branch", ""))
-    for name in spec.get("workflow_runs", []):
-        events += workflow_runs(repo, name, since, until)
+    for flow in spec.get("workflow_runs", []):
+        # имя workflow или {"name": ..., "skip_steps": [...]} — прогоны с этими шагами не считаются
+        if isinstance(flow, dict):
+            events += workflow_runs(repo, flow["name"], since, until, skip_steps=tuple(flow.get("skip_steps", ())))
+        else:
+            events += workflow_runs(repo, flow, since, until)
     return events

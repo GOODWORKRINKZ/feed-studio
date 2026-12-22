@@ -43,7 +43,13 @@
     "closed_issue"
    ],
    "workflow_runs": [
-    "L: Deploy and Verify"
+    {
+     "name": "L: Deploy and Verify",
+     "skip_steps": [
+      "Dry Run Notice",
+      "Dry Run Summary"
+     ]
+    }
    ]
   }
  ],
@@ -127,9 +133,9 @@
    },
    "list_title": "За неделю у робота:",
    "runs_chip": "ЦИФРЫ",
-   "runs_title": "раз робот получил обновление за неделю",
-   "runs_caption": "успешные выкатки по дням",
-   "runs_sentence": "Робот обновлялся за неделю",
+   "runs_title": "раз на робота выкатывали сборку за неделю",
+   "runs_caption": "успешные выкатки по дням, без сухих прогонов",
+   "runs_sentence": "Выкаток на робота за неделю",
    "outro_title": "РОББОКС",
    "outro_subtitle": "дневник робота · @robbox_project",
    "mascot_outro": "happy.gif",
