@@ -550,8 +550,13 @@ def cmd_cloud(args) -> int:
     if args.brand:
         brand = load_brand(args.brand)
         font_path, accent = brand.font, tuple(brand.hot if args.accent == "hot" else brand.accent)
-    stats = cloud.render(args.ply, args.out, seconds=args.seconds, title=args.title, subtitle=args.subtitle,
-                         font_path=font_path, accent=accent, crf=args.crf, workers=args.workers)  # fmt: skip
+    try:
+        stats = cloud.render(args.ply, args.out, seconds=args.seconds, title=args.title, subtitle=args.subtitle,
+                             font_path=font_path, accent=accent, crf=args.crf, workers=args.workers,
+                             style=args.style, seed=args.seed)  # fmt: skip
+    except ValueError as exc:
+        print(f"облако: {exc}", file=sys.stderr)
+        return 1
     line = json.dumps(stats, ensure_ascii=False)
     if args.json:
         Path(args.json).write_text(line + "\n", encoding="utf-8")
@@ -582,9 +587,12 @@ def main(argv=None) -> int:
             p.add_argument("--lookahead", type=int, default=0, help="опережение x264 (rc-lookahead); 0 — как в пресете")
         if name == "frame":
             p.add_argument("--at", type=float, required=True)
-    c = sub.add_parser("cloud", help="облако точек PLY -> вертикальный ролик-пролёт (круг изнутри, облёт сверху)")
+    c = sub.add_parser("cloud", help="облако точек PLY -> вертикальный ролик-пролёт (круг изнутри и облёт сверху или полёт мухи)")
     c.add_argument("ply", type=Path)
     c.add_argument("out", type=Path)
+    c.add_argument("--style", choices=["orbit", "fly"], default="orbit",
+                   help="orbit — круг с точки съёмки и облёт сверху; fly — полёт мухи по комнате")
+    c.add_argument("--seed", type=int, default=0, help="другой путь мухи по той же комнате")
     c.add_argument("--seconds", type=float, default=15.0)
     c.add_argument("--title", default="")
     c.add_argument("--subtitle", default="")

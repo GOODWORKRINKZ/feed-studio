@@ -124,3 +124,63 @@ def test_frames_drawn_by_processes_are_the_same_video(tmp_path):
     assert one == two and one["frames"] == 4
     first = (tmp_path / "one.cover.jpg").read_bytes()
     assert first == (tmp_path / "two.cover.jpg").read_bytes(), "последний кадр тот же"
+
+
+def test_fly_space_keeps_clear_of_the_scan_and_inside_the_room():
+    box = room()
+    space = cloud.FlySpace(box, cloud.describe(box))
+    assert space.free(np.array([0.0, 0.0, 1.0])), "точка съёмки посреди комнаты свободна"
+    assert not space.free(np.array([-0.7, 0.0, 1.0])), "в 10 см от стены (зазор 22 см) — занято"
+    assert not space.free(np.array([5.0, 5.0, 1.0])), "за стенами муха не летает"
+    assert space.clear_path(np.linspace([0.0, 0.0, 1.0], [0.8, 1.2, 1.2], 30))
+
+
+def test_fly_plan_looks_at_the_walls_from_the_scanner_side_and_goes_round():
+    box = room()
+    info = cloud.describe(box)
+    space = cloud.FlySpace(box, info)
+    points, targets = cloud.fly_plan(box, info, space, 7, seed=2)
+    assert len(points) == len(targets) >= 5 and points[0].tolist() == [0.0, 0.0, info["eye_z"]]
+    assert all(space.free(point) for point in points)
+    yaws = {int((np.degrees(np.arctan2(t[1], t[0])) + 180) // 45) for t in targets}
+    assert len(yaws) >= 4, f"цели взгляда — по кругу комнаты, а не в одну стену: {yaws}"
+    flat = np.hypot(targets[:, 0], targets[:, 1])
+    assert (flat > 0.8).all(), "смотрит на стены, а не в пол под собой"
+
+
+def test_fly_path_darts_hovers_banks_and_is_repeatable():
+    box = room()
+    info = cloud.describe(box)
+    path = cloud.fly_path(box, info, 8.0, seed=1)
+    again = cloud.fly_path(box, info, 8.0, seed=1)
+    cams = [path.camera(i / 30, 30) for i in range(240)]
+    assert np.allclose([c[0] for c in cams], [again.camera(i / 30, 30)[0] for i in range(240)]), "тот же seed — тот же полёт"
+    space = cloud.FlySpace(box, info)
+    assert space.clear_path(path.curve), "кривая между точками зависания не задевает стены"
+    eyes = np.array([path.look(i / 30)[0] for i in range(240)])  # путь без дрожи крыльев
+    speed = np.linalg.norm(np.diff(eyes, axis=0), axis=1) * 30
+    assert speed.max() > 0.3 and np.percentile(speed, 15) < 0.08, "рывки и зависания, а не ровный облёт"
+    assert max(abs(c[3]) for c in cams) > np.radians(4), "на поворотах — крен"
+    assert all(c[2] == cloud.FLY_HFOV for c in cams)
+    other = cloud.fly_path(box, info, 8.0, seed=5)
+    assert not np.allclose(other.curve[-1], path.curve[-1]), "другой seed — другой маршрут"
+
+
+def test_fly_style_renders_and_unknown_style_is_refused(tmp_path):
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("нет ffmpeg")
+    ply = cloud.write_ply(tmp_path / "room.ply", room())
+    stats = cloud.render(ply, tmp_path / "fly.mp4", seconds=1.0, fps=10, size=(108, 192), style="fly", seed=3)
+    assert stats["style"] == "fly" and stats["frames"] == 10 and (tmp_path / "fly.mp4").stat().st_size > 1000
+    with pytest.raises(ValueError, match="orbit или fly"):
+        cloud.render(ply, tmp_path / "x.mp4", seconds=1.0, style="spiral")
+    assert cli.main(["cloud", str(ply), str(tmp_path / "cli.mp4"), "--style", "fly", "--seed", "2", "--seconds", "1",
+                     "--workers", "1"]) == 0
+
+
+def test_a_scan_without_room_to_fly_is_refused_with_a_reason():
+    xs = np.linspace(-0.3, 0.3, 30)
+    grid = np.array(np.meshgrid(xs, xs, xs)).reshape(3, -1).T  # плотный куб вокруг точки съёмки: лететь некуда
+    cube = cloud.Cloud(xyz=grid + np.array([0.0, 0.0, 1.0]), rgb=np.full((len(grid), 3), 128, dtype=np.uint8))
+    with pytest.raises(ValueError):
+        cloud.fly_path(cube, cloud.describe(cube), 5.0)
