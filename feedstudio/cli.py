@@ -2,6 +2,7 @@
 
     python -m feedstudio.cli render board.json out.mp4 --brand brand.json --assets DIR [--music track.mp3] [--workers 4]
     python -m feedstudio.cli frame  board.json out.png --brand brand.json --assets DIR --at 12.5
+    python -m feedstudio.cli cloud  scan.ply out.mp4 [--seconds 15] [--title …] [--brand brand.json]
     python -m feedstudio.cli album  --profile P --folder DIR --out board.json [--caption-out post.html]
     python -m feedstudio.cli reel   --profile P --folder DIR --out board.json [--caption-out post.html] [--pick a.mp4@2.5,b.mp4]
     python -m feedstudio.cli story  --profile P --since S --until U --out board.json [--media DIR] [--ledger L] [--write]
@@ -25,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import album, digest, editorial, ledger, library, motion, profile, reel, sources, storyboard, themes, writer
+from . import album, cloud, digest, editorial, ledger, library, motion, profile, reel, sources, storyboard, themes, writer
 from .events import parse_time
 from .sources import folder, jsonl
 
@@ -520,6 +521,22 @@ def cmd_library_set(args) -> int:
     return 0
 
 
+def cmd_cloud(args) -> int:
+    """Облако точек PLY → ролик-пролёт; числа скана — в stdout (и в --json), для подписи поста."""
+    font_path, accent = None, (255, 214, 102)
+    if args.brand:
+        brand = load_brand(args.brand)
+        font_path, accent = brand.font, tuple(brand.hot if args.accent == "hot" else brand.accent)
+    stats = cloud.render(args.ply, args.out, seconds=args.seconds, title=args.title, subtitle=args.subtitle,
+                         font_path=font_path, accent=accent, crf=args.crf)  # fmt: skip
+    line = json.dumps(stats, ensure_ascii=False)
+    if args.json:
+        Path(args.json).write_text(line + "\n", encoding="utf-8")
+    print(f"облако: {stats['points']} точек, размах {stats['size_m']} м, шаг {stats['voxel_m']} м")
+    print(f"готово: {args.out} — {stats['seconds']} с, {stats['frames']} кадров")
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -542,6 +559,16 @@ def main(argv=None) -> int:
             p.add_argument("--lookahead", type=int, default=0, help="опережение x264 (rc-lookahead); 0 — как в пресете")
         if name == "frame":
             p.add_argument("--at", type=float, required=True)
+    c = sub.add_parser("cloud", help="облако точек PLY -> вертикальный ролик-пролёт (круг изнутри, облёт сверху)")
+    c.add_argument("ply", type=Path)
+    c.add_argument("out", type=Path)
+    c.add_argument("--seconds", type=float, default=15.0)
+    c.add_argument("--title", default="")
+    c.add_argument("--subtitle", default="")
+    c.add_argument("--brand", type=Path, help="шрифт и цвет подписи — из бренда канала")
+    c.add_argument("--accent", choices=["accent", "hot"], default="accent")
+    c.add_argument("--crf", type=int, default=20)
+    c.add_argument("--json", type=Path, help="числа скана в файл: точек, размах, шаг, длительность")
     d = sub.add_parser("digest", help="лента -> сюжеты -> раскадровка дайджеста")
     d.add_argument("--profile", type=Path, required=True)
     d.add_argument("--since", required=True, help="начало окна, ISO (2026-12-12 или 2026-12-12T00:00:00Z)")
@@ -618,7 +645,7 @@ def main(argv=None) -> int:
     commands = {
         "library-check": cmd_library_check, "library-scan": cmd_library_scan, "library-set": cmd_library_set,
         "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story,
-        "ledger": cmd_ledger, "album": cmd_album, "reel": cmd_reel,
+        "ledger": cmd_ledger, "album": cmd_album, "reel": cmd_reel, "cloud": cmd_cloud,
     }
     return commands[args.command](args)
 
