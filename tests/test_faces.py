@@ -125,7 +125,8 @@ def test_yunet_runs_on_this_opencv_and_finds_nothing_on_an_empty_frame():
     pytest.importorskip("cv2")
     detector = faces.YuNet()
     assert detector.name in ("yunet-2022mar", "yunet-2023mar")
-    assert detector(np.zeros((1080, 1920, 3), dtype=np.uint8)) == []
+    assert detector.score == faces.SCORE[detector.version]
+    assert detector(np.zeros((1080, 1920, 3), dtype=np.uint8)) == [], "чёрный кадр (поля, затемнение) — без рамок"
     assert detector(np.full((333, 501, 3), 128, dtype=np.uint8)) == [], "нечётные стороны не ломают старую модель"
 
 

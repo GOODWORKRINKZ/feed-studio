@@ -34,7 +34,9 @@ MODEL_FILES: Dict[str, Tuple[str, str]] = {
                 "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"),
 }
 SCALES = (1280, 640, 320)  # длинная сторона кадра для детектора: мелкие лица, средние, лицо во весь кадр
-SCORE = 0.5  # ниже порога OpenCV по умолчанию (0.9): лишняя рамка дешевле пропущенного лица
+# порог уверенности: у 2023mar — ниже порога OpenCV по умолчанию (0.9), лишняя рамка дешевле пропущенного
+# лица; старая 2022mar на OpenCV 4.5.4 даёт 0.6–0.83 на чёрном кадре и ровном фоне, ей — порог OpenCV
+SCORE = {"2022mar": 0.9, "2023mar": 0.5}
 FPS = 30
 MAX_SIDE = 1920
 HOLD_SECONDS = 0.4
@@ -62,7 +64,7 @@ def model_path(version: str) -> Path:
 class YuNet:
     """Детектор лиц: кадр BGR -> рамки в точках кадра (объединение по масштабам)."""
 
-    def __init__(self, score: float = SCORE, scales: Sequence[int] = SCALES):
+    def __init__(self, score: Optional[float] = None, scales: Sequence[int] = SCALES):
         try:
             import cv2
         except ImportError as exc:  # pragma: no cover - зависит от окружения
@@ -74,7 +76,7 @@ class YuNet:
         self.name = f"yunet-{self.version}"
         self.scales = tuple(sorted(set(scales), reverse=True))
         self.model = str(model_path(self.version))
-        self.score = score
+        self.score = SCORE[self.version] if score is None else score
         self.nets: Dict[Tuple[int, int], object] = {}  # по сети на размер входа: смена размера пересобирает слои
 
     def _net(self, size: Tuple[int, int]):
