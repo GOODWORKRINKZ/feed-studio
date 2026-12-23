@@ -28,17 +28,22 @@ def is_illustration(scene: dict) -> bool:
 
 
 def clip_mark(video: dict) -> str:
-    """Видимый источник поверх каждого клипа, включая два видео в одном кадре."""
+    """Видимый источник поверх каждого клипа, включая два видео в одном кадре.
+
+    `kind: subject` — пост о самих кадрах (их прислал или назвал человек): «иллюстрацией» они не бывают,
+    на кадре только место записи и день, и то когда место известно."""
     ref = video.get("reference") or {}
-    label = "КАДР К СОБЫТИЮ" if ref.get("event_ids") else ILLUSTRATION.upper()
     try:
         day = date.fromisoformat(ref.get("date", "")).strftime("%d.%m")
     except (TypeError, ValueError):
         day = ""
     if day and ref.get("date_basis") == "received":
         day = f"ЗАГРУЖЕНО {day}"
-    suffix = PLACE_MARKS.get(ref.get("location"), "")
-    return " · ".join(part for part in (label, day, suffix) if part)
+    place = PLACE_MARKS.get(ref.get("location"), "")
+    if ref.get("kind") == "subject":
+        return " · ".join(part for part in (place, day) if part) if place else ""
+    label = "КАДР К СОБЫТИЮ" if ref.get("event_ids") else ILLUSTRATION.upper()
+    return " · ".join(part for part in (label, day, place) if part)
 
 
 def caption_notice(scenes: Sequence[dict]) -> str:

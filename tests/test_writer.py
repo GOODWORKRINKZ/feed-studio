@@ -135,6 +135,16 @@ def test_a_word_mixing_two_alphabets_goes_back_to_the_model_and_marks_the_draft(
     assert "подпись: слово из двух алфавитов: «лиidar»" in flagged["copy_review"]["problems"]
 
 
+def test_a_date_and_a_penguin_are_not_version_numbers():
+    """«22.12.2026» в подписи и «пингвин» в заголовке — обычные слова; номер сборки и «пин» — кухня."""
+    rules = checks.compile_rules()
+    assert checks.problems("Прогон 22.12.2026: пингвин получил пинок и поехал", rules) == []
+    assert checks.problems("вышла 0.7.154", rules) == ["версия пакета: «0.7.154»"]
+    assert checks.problems("обновили v1.22.4", rules) == ["версия пакета: «v1.22.4»"]
+    assert checks.problems("22.12.20261 — не дата", rules) == ["версия пакета: «22.12.20261»"]
+    assert checks.problems("подняли пины и двинули пин", rules)[0].startswith("пин версии")
+
+
 def test_caption_without_tags_does_not_repeat_code_blockquote():
     board = json.loads(json.dumps(BOARD))
     board["caption"] = "<b>x</b>\n\n<blockquote expandable>код</blockquote>"

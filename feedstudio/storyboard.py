@@ -8,7 +8,9 @@
   stat    — рубрика, большое число с подписью и график (widget);
   outro   — маскот или логотип, имя канала, подпись, кнопка «куда писать»;
   album_item — кадр фото или видео целиком, подпись, порядковый номер;
-  reel    — съёмка на весь кадр, жёсткая склейка, заголовок и подписи на плашках.
+  reel    — съёмка на весь кадр, жёсткая склейка, заголовок и подписи на плашках;
+  footage — готовый клип или фото в рамке под крупным заголовком: соседние сцены с одним заголовком —
+            один экран, в котором меняются клип и слова.
 
 У каждого числа в раскадровке есть источник (`source`) — без него сцена не строится
 (правило честности канала: цифра без источника не рисуется).
@@ -19,7 +21,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 from PIL import Image
 
@@ -39,6 +41,7 @@ from .motion import (
     font,
     gif_frames,
     gradient_band,
+    led_face,
     led_text_sprite,
     rounded_rect,
     static,
@@ -407,15 +410,15 @@ def _spread(clips: List[Item], points: List[Item], free: float) -> float:
 WHERE_MARK_TOP = 214  # от низа кадра: над подвалом с @каналом
 
 
-def _where_mark(brand: Brand, scene: dict, bottom: float) -> Optional[Item]:
+def _where_mark(brand: Brand, scene: dict, bottom: float, scale: float = 1.0) -> Optional[Item]:
     """Плашка «где снято» внизу сцены-клипа: стенд и симулятор видно и без подписи к посту.
     Нет места под содержимым — плашки нет (кадр не налезает на клипы и пункты)."""
     label = scene.get("where_mark")
     if not label:
         return None
-    sprite = chip(brand, label, brand.dim, size=26)
-    y = brand.height - WHERE_MARK_TOP
-    if bottom + 24 > y:
+    sprite = chip(brand, label, brand.dim, size=max(8, round(26 * scale)))
+    y = brand.height - round(WHERE_MARK_TOP * scale)
+    if bottom + round(24 * scale) > y:
         return None
     return Item(sprite, brand.margin, y, start=0.8, enter="fade", enter_dur=0.6)
 
@@ -474,6 +477,8 @@ def build_album_item(brand: Brand, scene: dict, assets: Path) -> List[Item]:
 
 REEL_WORDS_TOP = 200  # заголовок первого клипа — под строкой прогресса
 REEL_CAPTION_BOTTOM = 250  # подпись клипа — над подвалом с @каналом
+REEL_TITLES = (84, 72, 64)  # размер заголовка поверх съёмки: больше трёх строк — следующий меньше
+REEL_TITLE_LINES = 3
 
 
 def _line_plates(brand: Brand, text: str, size: int, color, fill, max_width: int) -> List[tuple]:
@@ -498,21 +503,24 @@ def _line_plates(brand: Brand, text: str, size: int, color, fill, max_width: int
 
 
 def _plate_stack(brand: Brand, plates: List[tuple], x: float, y: float, color, bar: int, start: float,
-                 immediate: bool, distance: float) -> List[Item]:
-    """Стопка плашек с акцентной полосой слева; не immediate — строки выезжают по одной."""
+                 immediate: bool, distance: float, end: Optional[float] = None) -> List[Item]:
+    """Стопка плашек с акцентной полосой слева; не immediate — строки выезжают по одной; `end` — когда погаснуть."""
     height = plates[-1][1] + plates[-1][0].height
+    leave = {"exit": "none"} if end is None else {"exit": "fade", "exit_dur": 0.25, "end": end}
     rail = static(rounded_rect(bar, height, max(1, bar // 2), tuple(color) + (255,)))
-    items = [Item(rail, x, y, start=start, enter="none" if immediate else "fade", enter_dur=0.3, exit="none")]
+    items = [Item(rail, x, y, start=start, enter="none" if immediate else "fade", enter_dur=0.3, **leave)]
     for index, (sprite, offset) in enumerate(plates):
         items.append(Item(sprite, x + bar * 2.6, y + offset, start=start if immediate else start + 0.06 + index * 0.1,
-                          enter="none" if immediate else "slide_right", enter_dur=0.45, exit="none", distance=distance))
+                          enter="none" if immediate else "slide_right", enter_dur=0.45, distance=distance, **leave))
     return items
 
 
 def build_reel(brand: Brand, scene: dict, assets: Path) -> List[Item]:
     """Съёмка на весь кадр (сторис, шортс): жёсткая склейка, затемнение под «хром», слова на плашках.
 
-    Заголовок первого клипа по умолчанию виден с первого кадра — он же обложка. Звук клипа не берётся."""
+    Заголовок первого клипа по умолчанию виден с первого кадра — он же обложка; на длинном клипе он гаснет
+    в `title_until` и съёмку не закрывает. `caption` — одна подпись, `captions` — подписи по очереди.
+    Звук клипа не берётся."""
     scale = min(brand.width / 1080, brand.height / 1920)
 
     def px(value: int) -> int:
@@ -552,16 +560,219 @@ def build_reel(brand: Brand, scene: dict, assets: Path) -> List[Item]:
             items.append(Item(plate, brand.margin, y, start=0.0 if immediate else 0.05,
                               enter="none" if immediate else "slide_right", enter_dur=0.45, exit="none", distance=px(18)))
             y += plate.height + px(26)
-        plates = _line_plates(brand, scene["title"], max(16, px(84)), brand.text, fill, room)
+        for size in REEL_TITLES:
+            plates = _line_plates(brand, scene["title"], max(16, px(size)), brand.text, fill, room)
+            if len(plates) <= REEL_TITLE_LINES:
+                break
         if plates:
             items += _plate_stack(brand, plates, brand.margin, y, color, bar, 0.0 if immediate else 0.2, immediate, px(18))
-    if scene.get("caption"):
-        plates = _line_plates(brand, scene["caption"], max(14, px(64)), brand.text, fill, room)
+        if scene.get("title_until"):
+            for item in items[3:]:
+                item.end, item.exit, item.exit_dur = float(scene["title_until"]), "fade", 0.3
+    captions = [scene["caption"]] if scene.get("caption") else list(scene.get("captions") or [])
+    slot = (float(scene["duration"]) - 0.15) / max(1, len(captions))
+    for index, text in enumerate(captions):
+        plates = _line_plates(brand, text, max(14, px(64)), brand.text, fill, room)
         if plates:
             height = plates[-1][1] + plates[-1][0].height
             y = brand.height - px(REEL_CAPTION_BOTTOM) - height
-            items += _plate_stack(brand, plates, brand.margin, y, color, bar, 0.15, False, px(18))
+            begin = 0.15 + index * slot
+            end = None if index == len(captions) - 1 else begin + slot - 0.25
+            items += _plate_stack(brand, plates, brand.margin, y, color, bar, begin, False, px(18), end=end)
+    if scene.get("where_mark"):
+        plate = chip(brand, scene["where_mark"], brand.dim, size=max(8, px(26)))
+        items.append(Item(plate, brand.margin, brand.height - px(WHERE_MARK_TOP), start=0.0, enter="none", exit="none"))
     return items
+
+
+FOOTAGE_TITLES = (96, 88, 80, 72)  # размер заголовка: не влез в три строки — следующий меньше
+# размер слов и доля ширины у рамки: сначала уступают слова, потом рамка; первое, что помещается, и берётся
+FOOTAGE_FITS = ((60, 1.0), (56, 1.0), (52, 1.0), (48, 1.0), (52, 0.9), (48, 0.9), (48, 0.8), (44, 0.8), (44, 0.7), (44, 0.6))
+FOOTAGE_TITLE_LINES = 3
+FOOTAGE_GAP = 44  # от заголовка до рамки и от рамки до слов, пока в кадре тесно
+FOOTAGE_POINT_STEP = 5.0  # пункты под длинным клипом появляются не реже
+FOOTAGE_LEADS = {"caption": 34, "points": 44}  # отступ слов от поля: полоса у фразы, маркер у пункта
+
+
+class FootageFit(NamedTuple):
+    """Общая раскладка соседних сцен footage: заголовок и рамка на стыках не сдвигаются."""
+
+    title: int
+    words: int
+    width: int
+    axis: float  # середина рамки: кадры разной высоты стоят на одной оси
+    gap: float
+
+
+def _wrapped(face, text: str, width: float) -> Optional[List[str]]:
+    """Строки текста; None — слово шире строки и торчало бы за край."""
+    lines = wrap_lines(text, face, width)
+    return lines if max(face.getlength(line) for line in lines) <= width else None
+
+
+def _text_height(brand: Brand, size: int, lines: int) -> int:
+    ascent, descent = font(brand.font, size).getmetrics()
+    return int(size * 1.12) * (lines - 1) + ascent + descent
+
+
+def _title_block(brand: Brand, text: str, size: int) -> Tuple[int, int]:
+    """Строк в заголовке и его высота — счётом, без рисования; (0, 0) — слово шире строки."""
+    if brand.title_style != "led":
+        lines = _wrapped(font(brand.font, size), text, brand.content_width)
+        return (len(lines), _text_height(brand, size, len(lines))) if lines else (0, 0)
+    rows = 15  # как у `led_text_sprite`
+    pitch, face = max(3, size // rows), led_face(brand.font, rows)
+    lines = _wrapped(face, text, brand.content_width // pitch)
+    if not lines:
+        return 0, 0
+    ascent, descent = face.fnt.getmetrics()
+    top = face.fnt.getbbox("НЁЙ")[1]
+    return len(lines), (int(round(rows * 1.18)) * (len(lines) - 1) + ascent - top + descent + 2) * pitch
+
+
+def _footage_words(scene: dict) -> Tuple[str, List[str]]:
+    """Вид слов под рамкой и сами слова: одна крупная фраза или пункты, которые копятся по очереди."""
+    if scene.get("caption"):
+        return "caption", [scene["caption"]]
+    return "points", list(scene.get("points") or [])
+
+
+def _footage_words_height(brand: Brand, scene: dict, size: int, scale: float) -> Optional[int]:
+    kind, words = _footage_words(scene)
+    width = brand.content_width - round(FOOTAGE_LEADS[kind] * scale)
+    total = 0
+    for index, text in enumerate(words):
+        lines = _wrapped(font(brand.font, size), text, width)
+        if lines is None:
+            return None
+        total += _text_height(brand, size, len(lines)) + (round(22 * scale) if index else 0)
+    return total
+
+
+def _footage_size(scene: dict, width: int) -> Tuple[int, int]:
+    """Рамка по пропорциям клипа; чётные стороны — так любят кодеки 4:2:0."""
+    return width // 2 * 2, max(2, round(width * float(scene["asset"].get("aspect", 9 / 16))) // 2 * 2)
+
+
+def fit_footage(brand: Brand, run: Sequence[dict]) -> FootageFit:
+    """Размеры, при которых целиком помещаются все соседние сцены: крупнее — раньше."""
+    scale = min(brand.width / 1080, brand.height / 1920)
+    head = (290 if run[0].get("chip") else 200) * scale
+    reserve = WHERE_MARK_TOP + 40 if any(scene.get("where_mark") for scene in run) else 170
+    limit = brand.height - reserve * scale
+    title = run[0].get("title") or ""
+    choices = sorted(((t + f, t, f) for t in range(len(FOOTAGE_TITLES)) for f in range(len(FOOTAGE_FITS))))
+    for _, title_index, fit_index in choices:
+        title_size = max(16, round(FOOTAGE_TITLES[title_index] * scale))
+        lines, title_height = _title_block(brand, title, title_size) if title else (1, 0)
+        if not 1 <= lines <= FOOTAGE_TITLE_LINES:
+            continue
+        words_size = max(10, round(FOOTAGE_FITS[fit_index][0] * scale))
+        width = int(brand.content_width * FOOTAGE_FITS[fit_index][1])
+        gap = FOOTAGE_GAP * scale
+        top = head + title_height + (gap if title else 0)
+        texts = [_footage_words_height(brand, scene, words_size, scale) for scene in run]
+        if None in texts:
+            continue
+        sizes = [_footage_size(scene, width)[1] for scene in run]
+        middle = max(sizes) / 2
+        free = limit - top - middle - max(size / 2 + (gap + words if words else 0) for size, words in zip(sizes, texts))
+        if free >= 0:
+            step = min(free / 4, 60 * scale)  # немного — перед словами, остальное — вокруг: сверху чуть меньше, чем снизу
+            return FootageFit(title_size, words_size, width, top + (free - step) * 0.42 + middle, gap + step)
+    raise StoryboardError(f"сцена footage: заголовок, кадр и слова не помещаются — сократите «{title[:40]}» или подписи")
+
+
+def build_footage(brand: Brand, scene: dict, assets: Path, run: Sequence[dict] = (), position: int = 0) -> List[Item]:
+    """Готовый клип или фото в рамке: крупный заголовок сверху, слова снизу. Звук клипа не берётся.
+
+    `run` — соседние сцены с тем же заголовком, `position` — место этой среди них: на стыке меняются
+    только клип и слова, шапка и рамка стоят. Фраза, повторённая соседней сценой, тоже не дёргается."""
+    run = list(run) or [scene]
+    first, last = position == 0, position == len(run) - 1
+    fit = fit_footage(brand, run)
+    scale = min(brand.width / 1080, brand.height / 1920)
+
+    def px(value: float) -> int:
+        return max(1, round(value * scale))
+
+    color = tuple(scene.get("color") or brand.accent)
+    immediate = bool(scene.get("quick_open")) or not first
+    leave = {} if last else {"exit": "none"}  # шапка и рамка уходят только вместе с последней сценой
+    items: List[Item] = []
+    if scene.get("chip"):
+        items.append(Item(chip(brand, scene["chip"], color, size=px(34)), brand.margin, px(200),
+                          start=0 if immediate else 0.05, enter="none" if immediate else "slide_left", enter_dur=0.5, **leave))
+    if scene.get("title"):
+        items.append(_text_item(brand, scene["title"], fit.title, brand.text, px(290 if scene.get("chip") else 200),
+                                0 if immediate else 0.2, enter="none" if immediate else None, title=True, **leave))
+    asset = scene["asset"]
+    path = Path(asset["path"])
+    if not path.is_absolute():
+        path = assets / path
+    width, height = _footage_size(scene, fit.width)
+    x, top = (brand.width - width) / 2, round(fit.axis - height / 2)
+    start, enter = (0.0, "none") if immediate else (0.3, "zoom")
+    media_args = {"start": start, "enter": enter, "enter_dur": 0.6, "path": str(path), "box": (width, height),
+                  "radius": px(28), "background": tuple(brand.panel), **leave}
+    mark = evidence.clip_mark(asset)
+    if mark:
+        media_args["badge"] = _media_badge(brand, mark, width)
+    if asset.get("kind") == "video":
+        items.append(VideoItem(None, x, top, fps=brand.fps, clip_start=float(asset.get("start", 0.0)),
+                               clip_len=float(asset.get("len", scene["duration"])), loop=bool(asset.get("loop")),
+                               pixelated=bool(asset.get("pixelated")), **media_args))
+    elif asset.get("kind") == "photo":
+        items.append(PhotoItem(None, x, top, pan_duration=float(scene["duration"]), zoom=0.06, **media_args))
+    else:
+        raise StoryboardError("сцене footage нужен кадр фото или видео")
+    stroke = px(4)
+    frame = static(rounded_rect(width + 2 * stroke, height + 2 * stroke, px(28) + stroke, (0, 0, 0, 0), color + (200,), stroke))
+    items.append(Item(frame, x - stroke, top - stroke, start=start, enter=enter, enter_dur=0.6, **leave))
+    y = top + height + fit.gap
+    words, bottom = _footage_word_items(brand, scene, run, position, fit, color, y, scale)
+    items += words
+    where = _where_mark(brand, scene, bottom=bottom, scale=scale)
+    if where:
+        if not first:
+            where.start, where.enter = 0.0, "none"
+        if not last:
+            where.exit = "none"
+        items.append(where)
+    return items
+
+
+def _footage_word_items(brand: Brand, scene: dict, run: Sequence[dict], position: int, fit: FootageFit, color,
+                        y: float, scale: float) -> Tuple[List[Item], float]:
+    """Слова под рамкой и их нижний край. На стыке сцен слова гаснут на месте, а не улетают вместе с кадром."""
+    kind, words = _footage_words(scene)
+    if not words:
+        return [], y
+    held = position > 0 and _footage_words(run[position - 1]) == (kind, words)
+    stays = position + 1 < len(run) and _footage_words(run[position + 1]) == (kind, words)
+    leave = {"exit": "none"} if stays else {} if position == len(run) - 1 else {"exit": "fade", "exit_dur": 0.2}
+    begin = 0.15 if position else 0.45 if scene.get("quick_open") else 0.8
+    step = min(FOOTAGE_POINT_STEP, max(0.0, float(scene["duration"]) - begin) / len(words))
+    lead = round(FOOTAGE_LEADS[kind] * scale)
+    items: List[Item] = []
+    for index, text in enumerate(words):
+        start = 0.0 if held else begin + index * step
+        enter = {"enter": "none"} if held else {"enter": "slide_left", "enter_dur": 0.5}
+        item = _text_item(brand, text, fit.words, brand.text, y, start, max_width=brand.content_width - lead,
+                          x=brand.margin + lead, distance=max(6, round(34 * scale)), **enter, **leave)
+        height = _text_height(brand, fit.words, item.sprite.info["lines"])
+        if kind == "caption":
+            rail = static(rounded_rect(max(2, round(10 * scale)), height, max(1, round(5 * scale)), color + (255,)))
+            items.append(Item(rail, brand.margin, y, start=start, enter="none" if held else "fade", enter_dur=0.3, **leave))
+        else:
+            bullet = text_sprite(brand, "•", round(fit.words * 1.25), color, shadow=False)
+            pad = bullet.info["pad"]
+            rise = (_text_height(brand, round(fit.words * 1.25), 1) - _text_height(brand, fit.words, 1)) / 2
+            items.append(Item(bullet, brand.margin - pad, y - rise - pad, start=start,
+                              enter="none" if held else "pop", enter_dur=0.4, **leave))
+        items.append(item)
+        y += height + (round(22 * scale) if index < len(words) - 1 else 0)
+    return items, y
 
 
 BUILDERS = {
@@ -574,17 +785,35 @@ BUILDERS = {
     "clip": build_clip,
     "album_item": build_album_item,
     "reel": build_reel,
+    "footage": build_footage,
 }
+
+
+def footage_run(scenes: Sequence[dict], index: int) -> Tuple[List[dict], int]:
+    """Соседние сцены footage с той же рубрикой и заголовком, что у сцены `index`, и её место среди них."""
+
+    def same(other: dict) -> bool:
+        return other.get("type") == "footage" and all(other.get(key) == scenes[index].get(key) for key in ("chip", "title"))
+
+    begin = end = index
+    while begin > 0 and same(scenes[begin - 1]):
+        begin -= 1
+    while end + 1 < len(scenes) and same(scenes[end + 1]):
+        end += 1
+    return list(scenes[begin:end + 1]), index - begin
 
 
 def build(brand: Brand, board: dict, assets: Path) -> List[Scene]:
     scenes = []
-    for spec in board["scenes"]:
+    for index, spec in enumerate(board["scenes"]):
         kind = spec.get("type")
         if kind not in BUILDERS:
             raise StoryboardError(f"неизвестная сцена {kind!r}; есть {sorted(BUILDERS)}")
         _require_sources(spec)
-        items = BUILDERS[kind](brand, spec, assets)
+        if kind == "footage":
+            items = build_footage(brand, spec, assets, *footage_run(board["scenes"], index))
+        else:
+            items = BUILDERS[kind](brand, spec, assets)
         duration = float(spec["duration"])
         if kind in ("story", "clip"):
             duration = _reading_duration(spec, duration)

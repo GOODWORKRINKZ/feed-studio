@@ -181,3 +181,82 @@ def test_fact_cards_fit_phone_width_and_use_stagger_without_a_widget(assets):
     assert motion.Video(portable, [result]).frame_at(2.0).size == (360, 640)
     empty = storyboard.build(portable, {"scenes": [dict(scene, points=[])]}, assets)[0]
     assert len(empty.items) == len(result.items) - 3, "не придумываем пункты, если у источника их нет"
+
+
+def _footage(title="Обход склада", **values):
+    scene = {"type": "footage", "duration": 5.0, "chip": "НАВИГАЦИЯ", "title": title,
+             "asset": {"kind": "video", "path": "clip.mp4", "start": 0, "len": 5, "aspect": 9 / 16}}
+    scene.update(values)
+    return scene
+
+
+def test_footage_scenes_with_one_title_look_like_one_screen(assets):
+    """На стыке меняются только клип и слова: рубрика, заголовок и рамка не сдвигаются и не въезжают заново."""
+    full = motion.Brand(font=FONT)
+    tall = {"kind": "video", "path": "tall.mp4", "start": 0, "len": 5, "aspect": 1.0}
+    board = {"scenes": [
+        _footage(caption="Робот объезжает стеллажи"),
+        _footage(caption="Робот объезжает стеллажи", asset=tall),
+        _footage(caption="И возвращается на базу"),
+        _footage(title="Совсем другая история"),
+    ]}
+    first, second, third, other = [scene.items for scene in storyboard.build(full, board, assets)]
+    for heading in (0, 1):  # рубрика и заголовок
+        assert len({(items[heading].x, items[heading].y, items[heading].sprite.size) for items in (first, second, third)}) == 1
+    clips = [items[2] for items in (first, second, third)]
+    assert clips[1].box[1] > clips[0].box[1], "кадр повыше остаётся повыше"
+    axes = [clip.y + clip.box[1] / 2 for clip in clips]
+    assert max(axes) - min(axes) <= 1, "кадры разной высоты стоят на одной оси"
+    assert all(item.enter != "none" for item in first[:4]), "первая сцена входит как обычно"
+    assert all(item.enter == "none" and item.start == 0 for items in (second, third) for item in items[:4])
+    assert all(item.exit == "none" for items in (first, second) for item in items[:4])
+    assert all(item.exit != "none" for item in third[:4]), "шапка уходит вместе с последней сценой"
+    assert all(item.enter != "none" for item in other[:4]), "другой заголовок — новый экран"
+
+    assert all(item.exit == "none" for item in first[4:])
+    assert all((item.enter, item.start, item.exit) == ("none", 0, "fade") for item in second[4:]), "та же фраза не дёргается"
+    assert all(item.enter != "none" and item.start == pytest.approx(0.15) for item in third[4:]), "новая фраза входит"
+
+
+def test_footage_words_give_way_first_then_the_frame(assets):
+    """Тесный кадр: сначала мельчают слова, потом рамка; на плашку «где снято» ничего не налезает."""
+    full = motion.Brand(font=FONT)
+    roomy = storyboard.fit_footage(full, [_footage(caption="Робот едет")])
+    assert (roomy.title, roomy.words, roomy.width) == (96, 60, full.content_width)
+    points = ["Проверяет, свободен ли проезд между стеллажами, и только потом едет дальше"] * 3
+    wide = _footage(points=points, where_mark="СИМУЛЯТОР")
+    words_only = storyboard.fit_footage(full, [wide])
+    assert words_only.words < 60 and words_only.width == full.content_width
+    square = dict(wide, asset=dict(wide["asset"], aspect=1.0))
+    both = storyboard.fit_footage(full, [square])
+    assert both.width < full.content_width
+
+    items = storyboard.build_footage(full, square, assets)
+    mark, words = items[-1], items[4:-1]
+    assert mark.y == full.height - storyboard.WHERE_MARK_TOP
+    assert max(item.y + item.sprite.height - item.sprite.info.get("pad", 0) for item in words) <= mark.y
+    frame = items[3]
+    assert min(item.y + item.sprite.info.get("pad", 0) for item in words) >= frame.y + frame.sprite.height
+    title = items[1]
+    assert title.y + title.sprite.height - title.sprite.info["pad"] <= frame.y
+
+
+def test_footage_that_cannot_fit_is_refused_instead_of_overflowing():
+    full = motion.Brand(font=FONT)
+    with pytest.raises(storyboard.StoryboardError, match="не помещаются"):
+        storyboard.fit_footage(full, [_footage(points=["Проверяет, свободен ли проезд между стеллажами на складе"] * 9)])
+    with pytest.raises(storyboard.StoryboardError, match="не помещаются"):
+        storyboard.fit_footage(full, [_footage(title="Автоматизированновысокоинтеллектуальнейший обход")])
+
+
+@pytest.mark.parametrize("theme", ["neon", "led"])
+def test_title_height_is_counted_exactly_as_it_is_drawn(theme):
+    """Раскладка считает высоту заголовка без рисования: разойдётся с рисованием — рамка наедет на буквы."""
+    from feedstudio import themes
+
+    full = themes.apply(motion.Brand(font=FONT), theme)
+    for text in ("Обход склада", "Ёлка — и пункт", "Робот сам объезжает стеллажи и возвращается на базу"):
+        for size in storyboard.FOOTAGE_TITLES:
+            sprite = storyboard._text_item(full, text, size, full.text, 0, 0, title=True).sprite
+            drawn = (sprite.info["lines"], sprite.height - 2 * sprite.info["pad"])
+            assert storyboard._title_block(full, text, size) == drawn, (text, size)

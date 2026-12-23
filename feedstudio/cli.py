@@ -6,6 +6,10 @@
     python -m feedstudio.cli ride   ride.npz out.mp4 --brand brand.json [--seconds 22] [--format post|clip] [--music track.mp3]
     python -m feedstudio.cli album  --profile P --folder DIR --out board.json [--caption-out post.html]
     python -m feedstudio.cli reel   --profile P --folder DIR --out board.json [--caption-out post.html] [--pick a.mp4@2.5,b.mp4]
+    python -m feedstudio.cli post   out.mp4 --profile P [--media DIR] --clip "ЧТО[@начало+длина][=подпись]" [--clip …] --title …
+                                    [--point … --point …] [--music DIR] [--json F] [--sheet F]
+                                    (готовые кадры -> пост одной командой; ЧТО — id клипа медиатеки, видео, GIF или фото)
+    python -m feedstudio.cli library-list --profile P --media DIR [--topic T] [--all]
     python -m feedstudio.cli story  --profile P --since S --until U --out board.json [--media DIR] [--ledger L] [--write]
                                     (код 3 — сюжета нет, слот пропускается)
 
@@ -18,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -27,7 +32,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import album, cloud, digest, editorial, ledger, library, motion, profile, reel, ride, sources, storyboard, themes, writer
+from . import album, cloud, digest, editorial, ledger, library, motion, post, profile, reel, ride, sources, storyboard, themes, writer
 from .events import parse_time
 from .sources import folder, jsonl
 
@@ -104,7 +109,7 @@ def board_crf(args) -> int:
     return int(storyboard.load(args.board).get("crf", DEFAULT_CRF))
 
 
-OUTPUTS = ("out", "json", "caption_out", "events", "sheet")  # аргументы, по которым команды пишут файлы
+OUTPUTS = ("out", "json", "caption_out", "events", "sheet", "board_out")  # аргументы, по которым команды пишут файлы
 
 
 def prepare_outputs(args) -> None:
@@ -166,12 +171,18 @@ def encoder_threads(workers: int, cpus: Optional[int] = None) -> int:
 
 
 def cmd_render(args) -> int:
+    return 0 if _render(args) else 1
+
+
+def _render(args) -> Optional[dict]:
+    """Кадры кусками, склейка, музыка, обложка. Ответ — что получилось; None — ролик не собрался (причина уже в stderr)."""
     started = time.time()
     video = build_video(args.board, args.brand, args.assets, args.theme)
     tmp = Path(tempfile.mkdtemp(prefix="feedstudio_"))
     track, offset, board_path, note = None, 0.0, Path(args.board), ""
     if args.music:
         track, offset, board_path, video, note = _music_plan(args, video, tmp)
+    video.warm(os.cpu_count() or 1)  # клип, нужный двум кускам, иначе декодируют оба
     fps = video.brand.fps
     total = int(round(video.duration * fps))
     crf = board_crf(args)
@@ -193,7 +204,7 @@ def cmd_render(args) -> int:
     failed = [str(seg) for seg, proc in procs if proc.wait() != 0]
     if failed:
         print("не собрались куски:", failed, file=sys.stderr)
-        return 1
+        return None
     listing = tmp / "list.txt"
     listing.write_text("".join(f"file '{seg.as_posix()}'\n" for seg, _ in procs), encoding="utf-8")
     ffmpeg = shutil.which("ffmpeg")
@@ -206,7 +217,7 @@ def cmd_render(args) -> int:
     shutil.rmtree(tmp, ignore_errors=True)
     if code != 0:
         print("склейка не удалась", file=sys.stderr)
-        return code
+        return None
     cover = cover_path(Path(args.out))
     poster = video.poster_time()
     video.frame_at(poster).save(cover, quality=90)
@@ -216,7 +227,7 @@ def cmd_render(args) -> int:
     pruned = motion.prune_clip_cache()
     if pruned:
         print(f"кэш кадров: убрано давних клипов — {pruned}")
-    return 0
+    return {"video": video, "cover": cover, "music": f"{track.name} с {offset:.1f} с" if track is not None else ""}
 
 
 def cover_path(video: Path) -> Path:
@@ -354,6 +365,50 @@ def cmd_reel(args) -> int:
     return 0
 
 
+def _library(prof, media: Optional[Path]) -> list:
+    """Клипы канала: список из профиля и найденные на месте (`library-scan`)."""
+    path = prof.root / "media" / "library.json"
+    return library.load_all(path if path.exists() else None, media)
+
+
+def cmd_post(args) -> int:
+    """Готовые кадры -> пост: раскадровка, рендер, музыка и обложка одной командой."""
+    try:
+        prof = profile.load_profile(args.profile)
+        assets = args.assets or prof.root
+        board, notes = post.make_board(
+            prof, args.clip, args.title, args.point, chip=args.chip, where=args.where, theme=args.theme, seconds=args.seconds,
+            clips=_library(prof, args.media), media=args.media, assets=assets, music=bool(args.music), unchecked=args.unchecked)
+        board["command"] = shlex.join(args.argv)  # переделать пост — повторить команду с поправкой
+        with tempfile.TemporaryDirectory(prefix="fs_post_") as tmp:
+            path = args.board_out or Path(tmp) / "board.json"
+            path.write_text(json.dumps(board, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+            made = _render(argparse.Namespace(board=path, out=args.out, brand=prof.brand_path, assets=assets, theme="", crf=None,
+                                              music=args.music, preset="medium", workers=args.workers))
+        if made is None:
+            return 1
+        if args.music and not made["music"]:
+            notes.append("ролик без музыки: треков в папке нет")
+        result = post.summary(prof, board, [scene.duration for scene in made["video"].scenes], notes, made["music"], str(made["cover"]))
+        if args.json:
+            args.json.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        if args.sheet:
+            post.sheet(board, made["video"]).save(args.sheet)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        for line in str(exc).splitlines() or [type(exc).__name__]:
+            print(f"пост: {line}", file=sys.stderr)
+        return 1
+    for scene in result["scenes"]:
+        words = " / ".join(scene.get("words") or [])
+        print(f"  {scene['seconds']:4.1f} с {scene['look']}" + (f": {scene['clip']}" if "clip" in scene else "")
+              + (f" {scene['window']}" if "window" in scene else "") + (f" — «{words}»" if words else ""))
+    for phrase in result["where"]:
+        print(f"скажи в подписи: {phrase}")
+    for note in result["notes"]:
+        print(f"! {note}")
+    return 0
+
+
 # --copy: текст первой сцены, написанный и проверенный снаружи (студия поста). Длиннее — не режем, а отказываем:
 # обрезанный чужой текст — уже не тот, что проверили.
 COPY_TITLE_MAX = 110
@@ -439,6 +494,30 @@ def cmd_ledger(args) -> int:
     board = json.loads(Path(args.board).read_text(encoding="utf-8"))
     entry = ledger.add(args.ledger, board, args.kind or board.get("kind", "story"), status=args.status)
     print("в журнале:", json.dumps(entry, ensure_ascii=False))
+    return 0
+
+
+PRIVACY_WORDS = {"check": "ждут проверки", "no": "показывать нельзя"}
+
+
+def cmd_library_list(args) -> int:
+    """Клипы, из которых можно собрать пост: строка на клип. Скрытые — счётом, `--all` — поимённо."""
+    prof = profile.load_profile(args.profile)
+    clips = [clip for clip in _library(prof, args.media) if not args.topic or args.topic in clip.topics]
+    hidden: dict = {}
+    for clip in clips:
+        path, _ = clip.source(args.media)
+        why = PRIVACY_WORDS.get(clip.privacy, "") or ("" if path.is_file() else "нет файла")
+        if why:
+            hidden[why] = hidden.get(why, 0) + 1
+        if why and not args.all:
+            continue
+        facts = [clip.id, f"{clip.len:g} с", clip.date, clip.location, clip.title, ", ".join(clip.topics), why]
+        print(" · ".join(fact for fact in facts if fact))
+    if hidden and not args.all:
+        print("скрыто: " + ", ".join(f"{why} — {count}" for why, count in hidden.items()) + " (--all — показать)")
+    if not clips:
+        print("клипов нет" + (f" по теме {args.topic}" if args.topic else ""))
     return 0
 
 
@@ -704,6 +783,26 @@ def main(argv=None) -> int:
     r.add_argument("--title", default="")
     r.add_argument("--theme", default="", choices=("",) + tuple(themes.THEMES))
     r.add_argument("--copy", type=Path, help="текст выпуска извне (JSON: title, captions «файл: подпись», about)")
+    o = sub.add_parser("post", help="готовые кадры (клипы медиатеки, видео, GIF, фото) -> пост с заголовком, музыкой и финалом")
+    o.add_argument("out", type=Path)
+    o.add_argument("--profile", type=Path, required=True, help="канал: его profile.json или папка с ним")
+    o.add_argument("--media", type=Path, help="корень медиатеки: оттуда клипы по id, место и день съёмки, запреты")
+    o.add_argument("--clip", action="append", default=[], required=True, metavar="ЧТО[@НАЧАЛО[+ДЛИНА|-КОНЕЦ]][=ПОДПИСЬ]",
+                   help="id клипа или файл; окно — в секундах или м:сс; подпись — фраза под этими кадрами; можно несколько")
+    o.add_argument("--title", required=True, help=f"заголовок в кадре, до {post.TITLE_MAX} знаков")
+    o.add_argument("--point", action="append", default=[], help=f"фраза под кадрами, до {post.POINT_MAX} знаков; можно несколько")
+    o.add_argument("--chip", default="", help="рубрика над заголовком; пусто — по теме клипа")
+    o.add_argument("--where", default="", help="место съёмки кадров, о которых не знает медиатека (story.where профиля)")
+    o.add_argument("--theme", default="", choices=("",) + tuple(themes.THEMES), help="пусто — чередуется сама")
+    o.add_argument("--seconds", type=float, default=post.SECONDS, help="длина поста, если окна клипов не названы целиком")
+    o.add_argument("--music", type=Path, help="трек или папка треков (чередуются по постам)")
+    o.add_argument("--assets", type=Path, help="папка анимаций (маскот финала); пусто — папка профиля")
+    o.add_argument("--json", type=Path, help="что получилось — в файл: сцены, окна, слова, место съёмки, музыка, примечания")
+    o.add_argument("--sheet", type=Path, help="лист кадров готового поста (JPG или PNG) — посмотреть глазами")
+    o.add_argument("--board-out", type=Path, help="сохранить раскадровку: поправить руками и пересобрать через render")
+    o.add_argument("--workers", type=int, default=4)
+    o.add_argument("--unchecked", action="store_true",
+                   help="показать и непроверенные кадры: владелец канала сам прислал или назвал их (запрещённые — нельзя)")
     s = sub.add_parser("story", help="лента -> сильнейший непоказанный сюжет -> раскадровка сюжетного поста")
     s.add_argument("--profile", type=Path, required=True)
     s.add_argument("--since", required=True)
@@ -721,8 +820,13 @@ def main(argv=None) -> int:
     g.add_argument("action", choices=["add"])
     g.add_argument("board", type=Path)
     g.add_argument("--ledger", type=Path, required=True)
-    g.add_argument("--kind", choices=["story", "digest", "reel", "album"], default="")
+    g.add_argument("--kind", choices=["story", "digest", "reel", "album", "post"], default="")
     g.add_argument("--status", choices=ledger.STATUSES, default="delivered", help="published — только после подтверждения канала")
+    ll = sub.add_parser("library-list", help="клипы медиатеки, из которых можно собрать пост: id, длина, день, место, что в кадре")
+    ll.add_argument("--profile", type=Path, required=True)
+    ll.add_argument("--media", type=Path, required=True)
+    ll.add_argument("--topic", default="", help="только эта тема профиля")
+    ll.add_argument("--all", action="store_true", help="и те, что показывать нельзя, — с причиной")
     lc = sub.add_parser("library-check", help="контрольный лист медиатеки: начало и конец каждого клипа")
     lc.add_argument("--profile", type=Path, required=True)
     lc.add_argument("--media", type=Path, required=True)
@@ -749,6 +853,7 @@ def main(argv=None) -> int:
     lb.add_argument("--off", action="store_true", help="убрать размытую копию; клип снова ждёт проверки")
     lb.add_argument("--json", action="store_true", help="вывод одной строкой JSON: {clip, stats} — для скрипта студии")
     args = parser.parse_args(argv)
+    args.argv = list(sys.argv[1:] if argv is None else argv)
     try:
         prepare_outputs(args)
     except OSError as exc:
@@ -756,7 +861,7 @@ def main(argv=None) -> int:
         return 1
     commands = {
         "library-check": cmd_library_check, "library-scan": cmd_library_scan, "library-set": cmd_library_set,
-        "library-blur": cmd_library_blur,
+        "library-blur": cmd_library_blur, "library-list": cmd_library_list, "post": cmd_post,
         "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story,
         "ledger": cmd_ledger, "album": cmd_album, "reel": cmd_reel, "cloud": cmd_cloud, "ride": cmd_ride,
     }

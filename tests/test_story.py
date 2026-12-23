@@ -201,6 +201,18 @@ def test_ledger_penalizes_delivered_briefly_and_only_blocks_published_clips(tmp_
     assert ledger.load(path, channel="another") == []
 
 
+def test_a_post_with_a_named_clip_counts_like_any_other_publication(tmp_path):
+    """Пост, собранный по просьбе: его клип три недели не повторяют, тема уступает место другой, заголовок виден в журнале."""
+    path = tmp_path / "history.json"
+    board = {"id": "20261223-obkhod", "title": "Обход склада", "topics": ["travel"], "clips": ["depot-start"]}
+    entry = ledger.add(path, board, "post", now=UNTIL, status="published")
+    assert entry["headline"] == "Обход склада" and entry["kind"] == "post"
+    later = UNTIL + timedelta(days=2)
+    assert ledger.used_clips(ledger.load(path), later) == {"depot-start"}
+    assert ledger.covered(ledger.load(path), later) == {"travel": 0.5}
+    assert ledger.covered(ledger.load(path), UNTIL + timedelta(days=4)) == {}
+
+
 def test_writer_leaves_linked_visual_only_scene_untouched(tmp_path):
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     clips = make_library(tmp_path, [clip(key, ["nav"], event_ids=["e1"]) for key in ("n1", "n2", "n3")])

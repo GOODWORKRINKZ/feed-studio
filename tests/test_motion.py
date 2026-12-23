@@ -1,6 +1,7 @@
 """Движок: время, наложение спрайтов, кадр ролика. Маленький кадр — чтобы тесты шли быстро."""
 
 from pathlib import Path
+import shutil
 
 import pytest
 from PIL import Image
@@ -89,3 +90,63 @@ def test_poster_time_shows_the_first_scene_fully_entered():
     late = motion.Video(brand, [motion.Scene(1.0, [motion.Item(sprite, 0, 0, start=0.8, enter_dur=0.6)])])
     assert late.poster_time() <= 1.0 - 0.3, "уход сцены важнее полного входа"
     assert motion.Video(brand, [motion.Scene(1.0, [])]).poster_time() == 0.0
+
+
+def _clip_frames(folder, colors):
+    files = []
+    for index, color in enumerate(colors):
+        files.append(str(folder / f"f_{index}.png"))
+        Image.new("RGB", (40, 40), color).save(files[-1])
+    return files
+
+
+def test_a_clip_shorter_than_its_scene_holds_the_last_frame_or_loops(tmp_path):
+    """Запись замирает на последнем кадре, а короткая анимация (GIF) идёт по кругу до конца сцены."""
+    red, green, blue = (250, 0, 0), (0, 250, 0), (0, 0, 250)
+    options = {"box": (40, 40), "fps": 10, "start": 1.0, "_files": _clip_frames(tmp_path, [red, green, blue]),
+               "_mask": motion._corner_mask((40, 40), 4)}
+
+    def seen(clip):
+        return [clip.sprite_at(1.05 + index / 10).getpixel((20, 20))[:3] for index in range(5)]
+
+    assert seen(motion.VideoItem(None, 0, 0, **options)) == [red, green, blue, blue, blue]
+    assert seen(motion.VideoItem(None, 0, 0, loop=True, **options)) == [red, green, blue, red, green]
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="нет ffmpeg")
+def test_pixel_art_is_enlarged_without_blur(tmp_path, monkeypatch):
+    """Лицо робота — пиксели: увеличенное обычным способом, оно расплывается."""
+    monkeypatch.setattr(motion, "clip_cache_root", lambda: tmp_path / "cache")
+    face = Image.new("L", (4, 2), 0)
+    face.paste(255, (2, 0, 4, 2))
+    face.save(tmp_path / "face.gif", save_all=True, append_images=[Image.new("L", (4, 2), 90)], duration=500, loop=0)
+
+    def halftones(pixelated):
+        clip = motion.VideoItem(None, 0, 0, path=str(tmp_path / "face.gif"), clip_len=0.4, box=(200, 100), fps=10,
+                                radius=0, pixelated=pixelated)
+        row = clip.sprite_at(0.0).convert("L").crop((0, 50, 200, 51)).tobytes()
+        assert row[10] < 30 and row[190] > 225
+        return sum(30 < value < 225 for value in row)
+
+    assert halftones(True) <= 4 < 20 < halftones(False)
+
+
+def test_warm_reads_every_clip_once_and_leaves_the_rest_alone(monkeypatch):
+    """Перед нарезкой ролика на куски кадры всех клипов уже в кэше: куски не декодируют одно и то же."""
+    read = []
+    monkeypatch.setattr(motion.VideoItem, "_load", lambda item: read.append(item.path))
+    text = motion.Item(Image.new("RGBA", (20, 20), (255, 255, 255, 255)), 0, 0)
+    clips = [motion.VideoItem(None, 0, 0, path=name) for name in ("a.mp4", "b.mp4", "c.mp4")]
+    video = motion.Video(small_brand(), [motion.Scene(1.0, [clips[0], text]), motion.Scene(1.0, clips[1:]), motion.Scene(1.0, [text])])
+    assert video.warm() == 3 and sorted(read) == ["a.mp4", "b.mp4", "c.mp4"]
+    assert motion.Video(small_brand(), [motion.Scene(1.0, [text])]).warm() == 0
+
+
+def test_warm_reports_a_clip_that_cannot_be_read(monkeypatch):
+    def broken(item):
+        raise ValueError("в отрезке нет кадров: a.mp4")
+
+    monkeypatch.setattr(motion.VideoItem, "_load", broken)
+    video = motion.Video(small_brand(), [motion.Scene(1.0, [motion.VideoItem(None, 0, 0, path="a.mp4")])])
+    with pytest.raises(ValueError, match="нет кадров"):
+        video.warm()

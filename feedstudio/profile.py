@@ -106,7 +106,9 @@ def _parse_slot(raw: dict, index: int) -> Slot:
 
 
 def load_profile(path: Path) -> Profile:
+    """Профиль канала: файл `profile.json` или папка, где он лежит."""
     path = Path(path)
+    path = path / "profile.json" if path.is_dir() else path
     data = json.loads(path.read_text(encoding="utf-8"))
     schedule_raw = data.get("schedule") or {}
     slots = [_parse_slot(raw, index) for index, raw in enumerate(schedule_raw.get("slots") or [])]
