@@ -53,7 +53,7 @@ def covered(entries: List[dict], now: datetime) -> Dict[str, float]:
         age = now - at
         if entry.get("kind") == "story" and age <= timedelta(days=6):
             weight = 1.0
-        elif entry.get("kind") == "digest" and age <= timedelta(days=3):
+        elif entry.get("kind") in ("digest", "post") and age <= timedelta(days=3):
             weight = 0.5
         else:
             continue
@@ -84,7 +84,7 @@ def add(path: Path, board: dict, kind: str, now: datetime = None, status: str = 
     if status not in STATUSES:
         raise ValueError(f"состояние журнала должно быть из {STATUSES}, а не {status!r}")
     now = now or datetime.now(timezone.utc)
-    headline = (board.get("caption") or "").partition("\n")[0][:160]
+    headline = (board.get("caption") or board.get("title") or "").partition("\n")[0][:160]
     entry = {"at": now.isoformat(), "status": status, "kind": kind, "board": board.get("id", ""),
              "channel": board.get("channel", ""), "topics": board.get("topics", []),
              "clips": board.get("clips", []), "headline": headline}

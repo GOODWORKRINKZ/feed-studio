@@ -710,6 +710,8 @@ class VideoItem(Item):
     soft_matte: bool = False
     badge: Optional[Image.Image] = None
     background: Color = (24, 26, 33)
+    loop: bool = False  # отрезок короче сцены (GIF) крутится по кругу, а не замирает на последнем кадре
+    pixelated: bool = False  # мелкая пиксельная графика (лицо робота) увеличивается без размытия
     _files: Optional[List[str]] = None
     _mask: Optional[Image.Image] = None
 
@@ -723,7 +725,7 @@ class VideoItem(Item):
         path = Path(self.path).resolve()
         stat = path.stat()
         key = (f"{path}|{stat.st_size}|{stat.st_mtime_ns}|{self.clip_start}|{self.clip_len}|"
-               f"{self.box}|{self.fps}|{self.fit}|{self.background}|{self.soft_matte}")
+               f"{self.box}|{self.fps}|{self.fit}|{self.background}|{self.soft_matte}|{self.pixelated}")
         root = clip_cache_root()
         target = root / hashlib.sha1(key.encode("utf-8")).hexdigest()[:16]
         if target.exists():
@@ -746,12 +748,14 @@ class VideoItem(Item):
                 vf = (f"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                       f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color={matte},setsar=1,fps={self.fps}")
             else:
-                vf = f"scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},fps={self.fps}"
+                flags = ":flags=neighbor" if self.pixelated else ""
+                vf = (f"scale={width}:{height}:force_original_aspect_ratio=increase{flags},"
+                      f"crop={width}:{height},fps={self.fps}")
             try:
                 subprocess.run(
                     ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", str(self.clip_start), "-t", str(self.clip_len),
                      "-i", str(path), "-map", "0:v:0", "-an", "-vf", vf, "-q:v", "3", str(work / "f_%05d.jpg")],
-                    check=True, stdin=subprocess.DEVNULL, timeout=90,
+                    check=True, stdin=subprocess.DEVNULL, timeout=max(90, 10 * self.clip_len),
                 )
                 if not any(work.glob("f_*.jpg")):
                     raise ValueError(f"в отрезке нет кадров: {path.name}")
@@ -770,7 +774,8 @@ class VideoItem(Item):
         files = self._load()
         if not files:
             return None
-        index = min(len(files) - 1, max(0, int((t - self.start) * self.fps * self.speed)))
+        index = max(0, int((t - self.start) * self.fps * self.speed))
+        index = index % len(files) if self.loop else min(len(files) - 1, index)
         with Image.open(files[index]) as source:
             frame = source.convert("RGBA")
         if frame.size != self.box:  # кодек мог округлить нечётную сторону
@@ -1039,6 +1044,18 @@ class Video:
         scene.draw(frame, local)
         self.chrome.draw(frame, t)
         return frame
+
+    def warm(self, workers: int = 2) -> int:
+        """Достать кадры всех клипов в кэш до нарезки ролика на куски; вернуть число клипов.
+
+        Кадры нужного клипа иначе достаёт каждый кусок сам: четыре процесса декодируют одно и то же."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        clips = [item for scene in self.scenes for item in scene.items if isinstance(item, VideoItem)]
+        if clips:
+            with ThreadPoolExecutor(max_workers=max(1, min(workers, len(clips)))) as pool:
+                list(pool.map(lambda item: item._load(), clips))
+        return len(clips)
 
     def poster_time(self) -> float:
         """Момент обложки: первая сцена целиком на экране — все элементы вошли, уход ещё не начался.

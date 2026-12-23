@@ -264,6 +264,54 @@ def test_reel_title_slides_in_over_the_footage_and_the_cover_waits_for_it(tmp_pa
     assert board["scenes"][0]["quick_open"] is False
 
 
+def test_reel_scene_shows_captions_one_after_another(tmp_path):
+    """Одна вертикальная запись и три фразы: каждая гаснет раньше, чем входит следующая, последняя остаётся до конца."""
+    scene = {"type": "reel", "duration": 9.0, "asset": {"kind": "photo", "path": str(_png(tmp_path / "a.png"))},
+             "captions": ["Первая", "Вторая", "Третья"]}
+    small = _small_brand(led_strip=False)
+    items = storyboard.build_reel(small, scene, tmp_path)[3:]
+    rails, words = items[::2], items[1::2]  # у каждой фразы полоса и одна плашка
+    assert [item.end is None for item in rails] == [False, False, True] == [item.end is None for item in words]
+    for before, after in zip(rails, rails[1:]):
+        assert before.end + before.exit_dur <= after.start + 1e-6
+    assert rails[0].start == pytest.approx(0.15) and rails[1].start == pytest.approx(3.1)
+    assert all(item.y + item.sprite.height <= small.height - 0.1 * small.height for item in items), "над подвалом с @каналом"
+
+    single = storyboard.build_reel(small, {**scene, "captions": ["Первая"]}, tmp_path)
+    alone = storyboard.build_reel(small, {**{k: v for k, v in scene.items() if k != "captions"}, "caption": "Первая"}, tmp_path)
+    assert [(item.x, item.y, item.start, item.end) for item in single] == [(item.x, item.y, item.start, item.end) for item in alone]
+
+
+def test_reel_title_leaves_a_long_clip_and_the_place_mark_stays(tmp_path):
+    """Заголовок на длинном клипе гаснет в `title_until` и открывает съёмку; метка места видна весь клип."""
+    small = _small_brand(led_strip=False)
+    scene = {"type": "reel", "duration": 6.0, "asset": {"kind": "photo", "path": str(_png(tmp_path / "a.png"))},
+             "chip": "ТЕМА", "title": "Первый спуск", "title_until": 3.0, "where_mark": "СИМУЛЯТОР"}
+    bare = {key: value for key, value in scene.items() if key not in ("chip", "title", "title_until")}
+    titled = motion.Video(small, storyboard.build(small, {"scenes": [scene]}, tmp_path))
+    footage = motion.Video(small, storyboard.build(small, {"scenes": [bare]}, tmp_path))
+    top = (0, 0, small.width, small.height // 2)
+    assert titled.frame_at(0.0).crop(top).tobytes() != footage.frame_at(0.0).crop(top).tobytes(), "заголовок — с первого кадра"
+    assert titled.frame_at(2.9).crop(top).tobytes() != footage.frame_at(2.9).crop(top).tobytes()
+    assert titled.frame_at(3.5).tobytes() == footage.frame_at(3.5).tobytes(), "погас — съёмка открыта"
+
+    mark = storyboard.build_reel(small, scene, tmp_path)[-1]
+    assert mark.y == small.height - round(storyboard.WHERE_MARK_TOP * small.width / 1080)
+    assert (mark.start, mark.enter, mark.exit) == (0.0, "none", "none")
+
+
+def test_a_long_reel_title_gets_smaller_before_it_takes_a_fourth_line(tmp_path):
+    full = motion.Brand(font=str(FONT))
+    scene = {"type": "reel", "duration": 4.0, "asset": {"kind": "photo", "path": str(_png(tmp_path / "a.png"))}}
+
+    def lines(title):
+        return storyboard.build_reel(full, {**scene, "title": title}, tmp_path)[4:]
+
+    short, long = lines("Первый спуск"), lines("Робот сам объезжает стеллажи и возвращается на базу заряжаться")
+    assert len(short) == 1 and len(long) == storyboard.REEL_TITLE_LINES
+    assert max(item.sprite.height for item in long) < short[0].sprite.height
+
+
 def test_brand_can_switch_off_the_led_strip_and_outro_shows_logo_and_contact(tmp_path):
     logo = tmp_path / "logo.png"
     Image.new("RGBA", (64, 64), (255, 0, 0, 255)).save(logo)

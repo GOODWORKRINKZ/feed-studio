@@ -22,6 +22,11 @@ def test_robbox_profile_loads_and_slots_are_in_order():
     assert prof.schedule.preview_at(upcoming[0][0]).hour == 8
 
 
+def test_a_profile_is_named_by_its_file_or_by_its_folder():
+    folder = ROOT / "profiles" / "robbox"
+    assert profile.load_profile(folder) == profile.load_profile(folder / "profile.json")
+
+
 def test_bad_slot_is_explained(tmp_path):
     path = tmp_path / "profile.json"
     path.write_text(json.dumps({"id": "x", "schedule": {"slots": [{"day": "пт", "time": "11:00"}]}}), encoding="utf-8")
