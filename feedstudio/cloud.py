@@ -13,15 +13,14 @@
 
 from __future__ import annotations
 
-import multiprocessing
-import shutil
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
+
+from . import frames
 
 _PLY_TYPES = {
     "char": "i1", "int8": "i1", "uchar": "u1", "uint8": "u1", "short": "i2", "int16": "i2", "ushort": "u2",
@@ -424,6 +423,7 @@ def fly_path(cloud: Cloud, info: Dict, duration: float, seed: int = 0) -> FlyPat
 # --------------------------------------------------------------------------- кадр
 
 _SQUARES: Dict[int, np.ndarray] = {}
+_PAD = 42  # пикселей вокруг кадра: точка до 30 за краем и половина её квадрата до 12 — без проверки границ на каждый пиксель
 
 
 def _square(half: int) -> np.ndarray:
@@ -466,25 +466,28 @@ def draw(cloud: Cloud, eye: np.ndarray, target: np.ndarray, hfov: float, cut: Op
     near = (u > -30) & (u < width + 30) & (v > -30) & (v < height + 30)
     u, v, half, depth, cols = u[near], v[near], half[near], depth[near], cols[near]
     cols = np.clip(cols * (1.0 - 0.6 * np.clip((depth - 0.8) / 6.0, 0, 1))[:, None] * 1.1, 0, 255)
-    pixels, depths, colors = [], [], []
-    for size_half in np.unique(half):
+    # Буфер глубины: в каждом пикселе — номер ближайшей точки (0 — самая ближняя). Квадраты ложатся на него по одному
+    # сдвигу за раз, поэтому память — на точки, а не на все пиксели всех квадратов: полёт мухи вплотную к стене
+    # раскладывал 364 тыс. точек в десятки миллионов строк, 1,6–2,5 ГБ на процесс (проба агента 22.12).
+    stride = width + 2 * _PAD
+    nearest_first = np.argsort(depth, kind="stable")
+    ranks = np.arange(len(depth) - 1, -1, -1, dtype=np.int32)  # от дальних к ближним: при повторе пикселя верх за ближней
+    far_first = nearest_first[::-1]
+    base = ((v + _PAD) * stride + u + _PAD)[far_first]
+    half = half[far_first]
+    buffer = np.full((height + 2 * _PAD) * stride, len(depth), dtype=np.int32)
+    for size_half in np.unique(half)[::-1]:  # крупные квадраты — ближние: они сразу закрывают дальние
         group = half == size_half
-        offs = _square(int(size_half))
-        gu = (u[group][:, None] + offs[None, :, 0]).ravel()
-        gv = (v[group][:, None] + offs[None, :, 1]).ravel()
-        ok = (gu >= 0) & (gu < width) & (gv >= 0) & (gv < height)
-        pixels.append((gv * width + gu)[ok])
-        depths.append(np.repeat(depth[group], len(offs))[ok])
-        colors.append(np.repeat(cols[group], len(offs), axis=0)[ok])
-    frame = (background(width, height) if back is None else back).reshape(-1, 3).copy()
-    if pixels:
-        pixels_all, depths_all, colors_all = np.concatenate(pixels), np.concatenate(depths), np.concatenate(colors)
-        order = np.lexsort((depths_all, pixels_all))
-        pixels_all, colors_all = pixels_all[order], colors_all[order]
-        first = np.ones(len(pixels_all), dtype=bool)
-        first[1:] = pixels_all[1:] != pixels_all[:-1]
-        frame[pixels_all[first]] = colors_all[first]
-    return frame.reshape(height, width, 3).astype(np.uint8)
+        group_base, group_ranks = base[group], ranks[group]
+        for du, dv in _square(int(size_half)):
+            spots = group_base + (dv * stride + du)
+            closer = group_ranks < buffer[spots]
+            buffer[spots[closer]] = group_ranks[closer]
+    seen = buffer.reshape(-1, stride)[_PAD : _PAD + height, _PAD : _PAD + width]
+    hit = seen < len(depth)
+    frame = (background(width, height) if back is None else back).copy()
+    frame[hit] = cols[nearest_first[seen[hit]]]
+    return frame.astype(np.uint8)
 
 
 def caption(frame: Image.Image, t: float, duration: float, title: str, subtitle: str, font_path: Optional[str],
@@ -557,9 +560,6 @@ def render(ply: Path, out: Path, seconds: float = 15.0, fps: int = 30, size: Tup
     мухи по комнате, путь по ``seed``)."""
     if style not in ("orbit", "fly"):
         raise ValueError(f"путь камеры {style!r}: нужен orbit или fly")
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise RuntimeError("нет ffmpeg в PATH")
     cloud = read_ply(ply)
     info = describe(cloud)
     width, height = size
@@ -571,36 +571,6 @@ def render(ply: Path, out: Path, seconds: float = 15.0, fps: int = 30, size: Tup
     if style == "fly":
         path = fly_path(cloud, info, total / fps, seed=seed)
         job["cams"] = [path.camera(index / fps, fps) for index in range(total)]
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}",
-           "-r", str(fps), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p",
-           "-movflags", "+faststart", str(out)]  # fmt: skip
-    encoder = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    last = b""
-    pool = None
-    try:
-        if workers > 1:
-            methods = multiprocessing.get_all_start_methods()
-            context = multiprocessing.get_context("fork" if "fork" in methods else "spawn")
-            pool = context.Pool(workers, initializer=_setup, initargs=(job,))
-            frames = pool.imap(_frame, range(total), chunksize=4)
-        else:
-            _setup(job)
-            frames = map(_frame, range(total))
-        for index, data in enumerate(frames):
-            encoder.stdin.write(data)
-            last = data
-            if progress:
-                progress(index + 1, total)
-    finally:
-        if pool is not None:
-            pool.close()
-            pool.join()
-        encoder.stdin.close()
-        code = encoder.wait()
-    if code != 0:
-        raise RuntimeError(f"ffmpeg закончил с кодом {code}")
-    if last:
-        Image.frombytes("RGB", (width, height), last).save(out.with_name(out.stem + ".cover.jpg"), quality=88)
+    pictures = frames.ordered(_frame, total, workers, _setup, (job,))
+    frames.encode(pictures, Path(out), (width, height), fps, total, crf, progress)
     return dict(info, seconds=round(total / fps, 2), frames=total, style=style)
