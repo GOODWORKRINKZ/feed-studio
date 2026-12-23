@@ -37,7 +37,7 @@ class Clip:
     topics: List[str] = field(default_factory=list)
     title: str = ""
     event_ids: List[str] = field(default_factory=list)  # точная привязка к событию, не тема
-    location: str = ""  # hil — только при явной отметке автора записи
+    location: str = ""  # hil — стенд, sim — чистый симулятор; только при явной отметке автора записи
     date_basis: str = ""  # received — дата загрузки, а не съёмки
     blur: str = ""  # копия отрезка с лицами в клетку (от корня медиатеки); есть — исходник в ролик не идёт
 

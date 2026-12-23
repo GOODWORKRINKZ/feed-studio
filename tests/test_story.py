@@ -110,6 +110,25 @@ def test_story_prioritizes_linked_clips_and_stacks_only_same_event(tmp_path):
     assert evidence.NOTICE not in board["caption"] and board["caption"].strip().splitlines()[-1].startswith("#роббокс")
 
 
+def test_each_place_has_its_own_words_and_mixed_places_have_none(tmp_path):
+    prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
+    clips = make_library(tmp_path, [
+        clip("s1", ["nav"], event_ids=["e1"], location="sim"),
+        clip("s2", ["nav"], event_ids=["e1"], location="sim"),
+        clip("h1", ["nav"], event_ids=["e1"], location="hil"),
+    ])
+    board = digest.story_board(prof, editorial.storylines(EVENTS, prof.editorial, UNTIL), SINCE, UNTIL,
+                               clips=clips, media_root=tmp_path)
+    hook, detail = board["scenes"][:2]
+    assert board["clips"] == ["s1", "s2", "h1"]
+    assert hook["where_mark"] == prof.editorial["story"]["where_mark"]["sim"] and "СТЕНД" not in hook["where_mark"]
+    assert "не съёмка" in hook["where"] and hook["where"] in board["caption"]
+    assert evidence.clip_mark(hook["video"]) == "КАДР К СОБЫТИЮ · 15.12 · СИМУЛЯТОР"
+    # симулятор и стенд в одном кадре: слова одного места про другое — неправда
+    assert "where" not in detail and "where_mark" not in detail
+    assert all("СИМУЛЯТОР" in evidence.clip_mark(video) for video in detail["video"])
+
+
 def test_topic_matches_are_a_single_labelled_illustration_not_a_demonstration(tmp_path):
     prof = profile.load_profile(ROOT / "profiles" / "robbox" / "profile.json")
     clips = make_library(tmp_path, [clip("one", ["nav"]), clip("two", ["nav"], event_ids=["wrong-repo:e1"])])

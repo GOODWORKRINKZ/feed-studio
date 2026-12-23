@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from feedstudio import music
+from feedstudio import cli, music
 
 ROOT = Path(__file__).resolve().parents[1]
 FONT = ROOT / "profiles" / "robbox" / "fonts" / "PTSans-Bold.ttf"
@@ -95,6 +95,46 @@ def test_noise_without_rhythm_gives_no_beats(tmp_path):
         values = [int(8000 * (noise.random() - 0.5)) for _ in range(rate * 12)]
         handle.writeframes(struct.pack(f"<{len(values)}h", *values))
     assert music.beat_grid(path, offset=0.0, length=12.0) == ([], 0.0)
+
+
+def write_tone(path: Path, amplitude: int, seconds: float, rate: int = 44100) -> Path:
+    values = [int(amplitude * math.sin(2 * math.pi * 1000 * i / rate)) for i in range(int(seconds * rate))]
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(struct.pack(f"<{len(values)}h", *values))
+    return path
+
+
+def mixed_sound(tmp_path: Path, track: Path, seconds: float) -> tuple:
+    """Ролик без звука + музыка движка -> (громкость LUFS, истинный пик dBFS) того, что услышит зритель."""
+    video = tmp_path / f"{track.stem}.mp4"
+    subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=black:s=64x64:r=10:d={seconds}", str(video)], check=True)
+    cli.add_music(video, track, seconds)
+    report = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(video), "-map", "0:a:0", "-af",
+                             "ebur128=peak=true:framelog=verbose", "-f", "null", "-"], check=True, capture_output=True, text=True).stderr
+    return tuple(float(re.findall(rf"\b{name}:\s*(-?(?:\d+(?:\.\d+)?|inf))", report)[-1]) for name in ("I", "Peak"))
+
+
+@needs_ffmpeg
+def test_loud_and_quiet_tracks_sound_the_same_in_a_video(tmp_path):
+    for name, amplitude in (("loud", 30000), ("quiet", 3000)):
+        track = write_tone(tmp_path / f"{name}.wav", amplitude, seconds=14.0)
+        before = music.integrated_lufs(track, 0.0, 14.0)
+        after, peak = mixed_sound(tmp_path, track, 14.0)
+        assert abs(before - music.TARGET_LUFS) > 8, before
+        assert abs(after - music.TARGET_LUFS) <= 1.0 and peak <= -1.0, (name, before, after, peak)
+
+
+@needs_ffmpeg
+def test_boost_does_not_clip_drums_and_leaves_silence_silent(tmp_path):
+    drums = write_beat(tmp_path / "drums.wav", 120.0, seconds=12.0)
+    assert music.TARGET_LUFS - music.integrated_lufs(drums, 0.0, 12.0) > 8  # тихо в среднем, а удары громкие
+    loudness, peak = mixed_sound(tmp_path, drums, 12.0)
+    assert peak <= -1.0, (loudness, peak)
+    silence = write_tone(tmp_path / "silence.wav", 0, seconds=6.0)
+    assert mixed_sound(tmp_path, silence, 6.0)[0] == -70.0
 
 
 def test_cuts_move_to_the_next_beat_but_scenes_never_get_shorter():

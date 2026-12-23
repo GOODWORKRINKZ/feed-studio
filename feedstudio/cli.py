@@ -67,7 +67,9 @@ def media_duration(path: Path) -> float:
 
 
 def music_args(music: Path, video_duration: float, xfade: float = 1.5, offset: float = 0.0) -> list:
-    """Музыка под ролик: с отрезка `offset`; короче ролика — склеивается сама с собой кроссфейдом, без шва."""
+    """Музыка под ролик: с отрезка `offset`, одной громкости; короче ролика — склеивается сама с собой кроссфейдом."""
+    from . import music as music_lib
+
     length = media_duration(music) - offset
     copies = 1
     while copies * length - (copies - 1) * xfade < video_duration + 0.5:
@@ -82,7 +84,8 @@ def music_args(music: Path, video_duration: float, xfade: float = 1.5, offset: f
         label = f"x{index}"
         chain.append(f"[{last}][{index}:a]acrossfade=d={xfade}:c1=tri:c2=tri[{label}]")
         last = label
-    chain.append(f"[{last}]afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=1.6[aout]")
+    level = music_lib.level(music, offset, min(length, video_duration))
+    chain.append(f"[{last}]{level},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=1.6[aout]")
     args += ["-filter_complex", ";".join(chain), "-map", "0:v", "-map", "[aout]"]
     args += ["-c:a", "aac", "-b:a", "160k", "-t", f"{video_duration:.3f}"]
     return args

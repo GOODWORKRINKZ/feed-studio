@@ -5,12 +5,15 @@
 
 Склейки в долю: смена сцены попадает на долю такта (`beat_grid`, `snap_cuts`). Сцены только удлиняются —
 не больше чем на полсекунды, текст по-прежнему успевают прочитать. Нет ясного ритма — склейки как были.
+
+Громкость у роликов одна (`level`): треки сведены вразнобой, и без этого соседние посты то орут, то шепчут.
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
+import re
 import shutil
 import subprocess
 from array import array
@@ -68,6 +71,26 @@ def best_offset(track: Path, duration: float, step: float = 0.5, tail: float = 5
         if current > best:
             best, best_at = current, start
     return round(best_at * step, 2)
+
+
+TARGET_LUFS = -14.0  # громкость ролика по EBU R128 — та, к которой приводит видео YouTube; как есть треки студии — −6…−12
+MAX_BOOST_DB = 12.0  # тише — уже не музыка, а вступление или шум: сильнее не тянем
+PEAK_LIMIT = 0.71  # −3 дБ: запас на AAC. Замер 23.12 на семи треках студии: в готовом ролике пик не выше −2,2 дБ
+
+
+def integrated_lufs(track: Path, offset: float, length: float) -> float:
+    """Громкость отрезка трека, LUFS (EBU R128, как её слышат); тишина — −70."""
+    ffmpeg = shutil.which("ffmpeg") or "ffmpeg"
+    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-ss", f"{offset:.3f}", "-t", f"{max(0.5, length):.3f}", "-i", str(track),
+           "-map", "0:a:0", "-af", "ebur128=framelog=verbose", "-f", "null", "-"]
+    report = subprocess.run(cmd, capture_output=True, check=True, stdin=subprocess.DEVNULL).stderr.decode("utf-8", "replace")
+    return float(re.findall(r"\bI:\s*(-?\d+(?:\.\d+)?) LUFS", report)[-1])
+
+
+def level(track: Path, offset: float, length: float) -> str:
+    """Фильтр ffmpeg, который ставит отрезок на `TARGET_LUFS` и не выпускает пики за `PEAK_LIMIT`."""
+    gain = min(MAX_BOOST_DB, TARGET_LUFS - integrated_lufs(track, offset, length))
+    return f"volume={gain:.1f}dB,alimiter=limit={PEAK_LIMIT}:level=disabled"
 
 
 BEAT_RATE = 22050  # Гц: для долей хватает, а декодировать 40 с — доли секунды
