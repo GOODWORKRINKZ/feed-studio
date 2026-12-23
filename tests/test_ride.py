@@ -189,7 +189,16 @@ def test_a_near_face_hides_the_far_one_and_faces_have_no_holes(brand):
     tris, rgb = np.concatenate([high, low, under]), np.array([blue] * 2 + [red] * 2 + [green] * 2, float)
     camera = ride.look(np.zeros(3), 0.3, np.radians(55), 4.0, 400.0, 160.0, 120.0)
     frame = Image.new("RGB", (320, 240))
-    ride.Robot(tris, rgb, brand).draw(frame, camera, np.zeros(4), sharp=1)
+    told = {}
+
+    def hides(box, far):
+        told.update(corner=box[:2], far=far)
+        return far < 0
+
+    ride.Robot(tris, rgb, brand).draw(frame, camera, np.zeros(4), sharp=1, hides=hides)
+    spot, depth = camera.project(np.array([0.0, 0.0, 0.5]))
+    col, row = (int(k) - low for k, low in zip(spot, told["corner"]))
+    assert told["far"][row, col] == pytest.approx(depth, abs=0.03), "даль пикселя — по ближней грани"
     pixels = np.asarray(frame).astype(int)
 
     def seen(corners):
@@ -203,6 +212,28 @@ def test_a_near_face_hides_the_far_one_and_faces_have_no_holes(brand):
     assert (pixels[top][:, 2] > 60).all() and (pixels[top][:, 2] > pixels[top][:, 0]).all(), "ближняя грань сплошная"
     assert (pixels[plate].sum(axis=1) > 60).all(), "в дальней грани нет дыр"
     assert (pixels[..., 1] <= pixels.max(axis=2)).all() and pixels[..., 1].max() < 120, "обратная сторона не рисуется"
+
+
+@pytest.mark.parametrize("heading, closer", [(0.0, False), (np.pi, True)])
+def test_a_box_hides_the_robot_only_when_it_stands_closer(brand, heading, closer):
+    film, pose = ride.Film(room(snake()), brand, 8.0), np.array([0.0, 3.05, 2.65, 0.0])  # ящик впереди: x 3.4–3.9, y 2.4–2.9
+    camera = ride.look(np.array([3.05, 2.65, 0.2]), heading, np.radians(31), ride.NEAR_M, 1500.0, 540.0, 960.0)
+
+    def robot(hides):
+        frame = Image.new("RGB", (1080, 1920))
+        film._robot(frame, camera, pose, hides)
+        return np.asarray(frame).any(axis=2)
+
+    scene = Image.new("RGB", (1080, 1920))
+    seen, whole = robot(film._scene(scene, camera, 0.0, 0.0, pose)), robot(None)
+    lid, edge = (camera.project(np.array([x, 2.65, ride.WALL_M]))[0] for x in (3.8, 3.4))
+    shade = np.subtract(scene.getpixel(tuple(lid.astype(int).tolist())), film.palette.top)
+    assert shade.min() > -8, "тень робота лежит на полу, а не на крышке ящика"
+    if closer:
+        assert np.nonzero(seen)[0].max() < edge[1] + 3, "ниже дальней кромки крышки робота не видно"
+        assert np.nonzero(whole & ~seen)[0].min() > edge[1] - 3, "а выше неё он целый"
+    else:
+        assert (seen == whole).all(), "ящик за роботом его не закрывает"
 
 
 def test_a_coarse_model_keeps_its_shape_with_fewer_faces():

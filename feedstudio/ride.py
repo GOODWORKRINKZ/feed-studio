@@ -21,6 +21,7 @@ import json
 import math
 import zipfile
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -276,6 +277,11 @@ def _warp(image: Image.Image, matrix: np.ndarray, box: Tuple[int, int, int, int]
     return image.transform(size, PERSPECTIVE, tuple(float(k) for k in inverse.ravel()[:8]), RS.BILINEAR)
 
 
+def _layers(tall: float) -> int:
+    """Из скольких слоёв сложена стена высотой ``tall`` пикселей."""
+    return int(clamp(math.ceil(tall / 2.6), 3, 30))
+
+
 def _mix(a: Sequence[float], b: Sequence[float], share: float) -> Tuple[int, int, int]:
     return tuple(int(round(lerp(x, y, share))) for x, y in zip(a, b))
 
@@ -439,6 +445,17 @@ class Sheet:
         """Точка листа (пиксели) на высоте ``z`` → кадр."""
         return camera.plane(z) @ np.array([[1 / self.ppm, 0, self.x0], [0, 1 / self.ppm, self.y0], [0, 0, 1.0]])
 
+    def hides(self, camera: Camera, high: float, tall: float, box: Tuple[int, int, int, int], far: np.ndarray) -> np.ndarray:
+        """Какие пиксели рамки ``box`` закрыты стенами; ``far`` — даль того, что в них нарисовано, м (0 — ничего)."""
+        scale = far.shape[0] / (box[3] - box[1])
+        rows = box[1] + (np.arange(far.shape[0]) + 0.5) / scale
+        drop = np.maximum(-camera.rot[2, 2] - (rows - camera.cy) / camera.focal * camera.rot[1, 2], 1e-4)  # м вниз на метр дали
+        hidden = np.zeros(far.shape, bool)
+        for z in high * (1 - np.arange(_layers(tall)) / _layers(tall)):
+            wall = np.asarray(_warp(self.relief.solid, self.matrix(camera, z), box, scale)) > 127
+            hidden |= wall & (((camera.eye[2] - z) / drop)[:, None] < far)
+        return hidden
+
 
 # --------------------------------------------------------------------------- робот
 
@@ -486,7 +503,9 @@ class Robot:
         self.tris, self.rgb, self.normal = tris[good], rgb[good], normal[good] / length[good, None]
         self.rim = np.array(brand.accent2, float)
 
-    def draw(self, frame: Image.Image, camera: Camera, pose: np.ndarray, sharp: int = 2) -> None:
+    def draw(self, frame: Image.Image, camera: Camera, pose: np.ndarray, sharp: int = 2,
+             hides: Optional[Callable[[Tuple[int, int, int, int], np.ndarray], np.ndarray]] = None) -> None:  # fmt: skip
+        """``hides(рамка, даль пикселей)`` — какие пиксели закрыты тем, что ближе к камере."""
         c, s = math.cos(pose[3]), math.sin(pose[3])
         turn = np.array([[c, s, 0], [-s, c, 0], [0, 0, 1.0]])
         world = self.tris @ turn + np.array([pose[1], pose[2], 0.0])
@@ -516,9 +535,15 @@ class Robot:
         start, span = spots[face, 0] + down[:, None] * side[face], down[:, None] * base[face]
         x, y, far = (start[row] + along[:, None] * span[row]).T
         order = np.argsort(((far.max() - far) * (65535 / max(np.ptp(far), 1e-6))).astype(np.uint16), kind="stable")  # ближняя — последней
+        pixel = (y.astype(np.int64) * width + x.astype(np.int64))[order]
         picture = np.zeros((height * width, 4), np.uint8)
-        picture[(y.astype(np.int64) * width + x.astype(np.int64))[order]] = color[face[row[order]]]
-        composite(frame, Image.fromarray(picture.reshape(height, width, 4)).resize((x1 - x0, y1 - y0), RS.BOX), x0, y0)
+        picture[pixel] = color[face[row[order]]]
+        picture = picture.reshape(height, width, 4)
+        if hides:
+            nearest = np.zeros(height * width, np.float32)
+            nearest[pixel] = far[order]
+            picture[hides((x0, y0, x1, y1), nearest.reshape(height, width))] = 0
+        composite(frame, Image.fromarray(picture).resize((x1 - x0, y1 - y0), RS.BOX), x0, y0)
 
 
 # --------------------------------------------------------------------------- ролик
@@ -707,7 +732,7 @@ class Film:
         palette, size = self.palette, (box[2] - box[0], box[3] - box[1])
         half = (size[0] // 2, size[1] // 2)
         sides, body = Image.new("RGB", half, palette.side_low), Image.new("L", half, 0)
-        count = int(clamp(math.ceil(tall / 2.6), 3, 30))
+        count = _layers(tall)
         for index in range(count):
             share = index / count
             mask = _warp(relief.solid, sheet.matrix(camera, high * share), box, 0.5)
@@ -726,48 +751,57 @@ class Film:
             if mask is not None:
                 frame.paste(paint, box[:2], mask if haze is None else ImageChops.multiply(mask, haze.crop(box)))
 
-    def _place(self, frame: Image.Image, camera: Camera, v: float, rise: float, reach: float) -> None:
-        """Пол и стены; ``reach`` — от камеры до робота, м. На крупном плане поверх общего листа — подробный."""
-        after = v - self.clock.stop
+    def _scene(self, frame: Image.Image, camera: Camera, v: float, rise: float, pose: np.ndarray) -> Callable:
+        """Пол, тень робота и стены; возвращает, чем закрыт робот. На крупном плане поверх общего листа — подробный."""
+        after, reach = v - self.clock.stop, float(np.linalg.norm(camera.eye - np.append(pose[1:3], 0.0)))
         missed = 0.9 * ease_out_cubic(phase(after, 0.1, 0.7)) * (0.8 + 0.2 * math.cos(2 * math.pi * 0.8 * after))
         high = WALL_M * lerp(1.0, 0.2, ease_in_out_cubic(phase(after, 0.0, 0.9)))  # в финале стены опускаются: видно пол за ними
         haze = self._haze(frame.size, camera, reach * (1 + 4 * rise)) if rise < 1 else None
-        self._ground(frame, camera, self.far, v, missed, haze)
         steep = math.cos(math.asin(clamp(-float(camera.rot[2, 2]))))  # доля высоты, видная в кадре
-        far_tall = high * steep * self.scale
-        if rise >= NEAR_GONE:
-            self._walls(frame, camera, self.far, self.far.relief, high, far_tall, haze)
-            return
-        self._ground(frame, camera, self.near, v, 0.0, haze, 1 - phase(rise, NEAR_GONE / 2, NEAR_GONE / 2))
+        tall, close = high * steep * self.scale, rise < NEAR_GONE
+        self._ground(frame, camera, self.far, v, missed, haze)
+        if close:
+            self._ground(frame, camera, self.near, v, 0.0, haze, 1 - phase(rise, NEAR_GONE / 2, NEAR_GONE / 2))
+        self._shadow(frame, camera, pose)
+        if not close:
+            self._walls(frame, camera, self.far, self.far.relief, high, tall, haze)
+            return partial(self.far.hides, camera, high, tall)
         near_tall = high * steep * camera.focal / max(1.0, 0.7 * reach)
-        self._walls(frame, camera, self.far, self.away, high, max(far_tall, near_tall / 6), haze)
+        self._walls(frame, camera, self.far, self.away, high, max(tall, near_tall / 6), haze)
         self._walls(frame, camera, self.near, self.near.relief, high, near_tall, haze)
+        return partial(self.near.hides, camera, high, near_tall)
 
     def frame_at(self, v: float) -> Image.Image:
         frame = self.background.frame(v)
         camera, rise = self.camera(v)
         pose, after = self.pose(v), v - self.clock.stop
-        self._place(frame, camera, v, rise, float(np.linalg.norm(camera.eye - np.append(pose[1:3], 0.0))))
+        hides = self._scene(frame, camera, v, rise, pose)
         self._touches(frame, camera, v)
         if rise > 0.5 and after < 0:  # с высоты робот — двадцать точек: место показывает кольцо
             beat = (v / 1.3) % 1.0
             self._circle(frame, camera, pose[1:3], 1.0, self.palette.fresh, 0.5 * phase(rise, 0.5, 0.5))
             self._circle(frame, camera, pose[1:3], lerp(0.5, 1.7, ease_out_cubic(beat)), self.palette.fresh, (1 - beat) * phase(rise, 0.5, 0.5), 2.6)
-        self._robot(frame, camera, pose, v, rise)
+        self._robot(frame, camera, pose, hides)
         (self._post if self.fmt == "post" else self._clip)(frame, v, rise)
         return frame
 
-    def _robot(self, frame: Image.Image, camera: Camera, pose: np.ndarray, v: float, rise: float) -> None:
-        corners = np.c_[hull_at(self.ride.hull, pose, 0.05), np.zeros(4)]
-        uv, _ = camera.project(corners)
+    def _under(self, camera: Camera, pose: np.ndarray) -> np.ndarray:
+        """Углы корпуса на полу, пиксели."""
+        return camera.project(np.c_[hull_at(self.ride.hull, pose, 0.05), np.zeros(4)])[0]
+
+    def _shadow(self, frame: Image.Image, camera: Camera, pose: np.ndarray) -> None:
+        uv = self._under(camera, pose)
         lo, hi = uv.min(axis=0) - 30, uv.max(axis=0) + 30
         if hi[0] < 0 or hi[1] < 0 or lo[0] > frame.width or lo[1] > frame.height:
             return
         shadow = Image.new("L", (int(hi[0] - lo[0]), int(hi[1] - lo[1])), 0)
         ImageDraw.Draw(shadow).polygon([tuple(point) for point in uv - lo], fill=165)
         frame.paste((0, 0, 0), (int(lo[0]), int(lo[1])), shadow.filter(ImageFilter.GaussianBlur(max(2.0, shadow.width / 40))))
-        small = hi[0] - lo[0] < 150
-        (self.toy if small else self.robot).draw(frame, camera, pose, sharp=3 if small else 2)
+
+    def _robot(self, frame: Image.Image, camera: Camera, pose: np.ndarray, hides: Callable) -> None:
+        small = np.ptp(self._under(camera, pose)[:, 0]) < 90
+        beside = np.hypot(*(self.far.relief.spots - pose[1:3]).T).min(initial=math.inf) < 1.5  # дальше стена робота не закроет
+        (self.toy if small else self.robot).draw(frame, camera, pose, 3 if small else 2, hides if beside else None)
 
     def _circle(self, frame: Image.Image, camera: Camera, spot: Sequence[float], radius: float, color, alpha: float, line: float = 0.0) -> None:
         """Круг на полу вокруг ``spot``: кольцо толщиной ``line`` пикселей, без неё — мягкое пятно света."""
