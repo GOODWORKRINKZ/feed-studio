@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -71,6 +72,45 @@ def test_inside_the_room_the_frame_is_filled_and_from_above_the_whole_room_is_in
     above = cloud.draw(box, eye, target, hfov, cut, info["voxel_m"], (108, 192), back)
     drawn = np.argwhere(np.abs(above.astype(int) - back.astype(int)).sum(axis=2) > 30)
     assert len(drawn) and drawn[:, 0].min() > 0 and drawn[:, 0].max() < 191, "комната целиком в кадре"
+
+
+def test_the_nearest_point_covers_the_farther_ones_in_every_pixel():
+    """Кадр из всех точек — то же, что кадры из одной точки, положенные друг на друга от дальних к ближним."""
+    rng = np.random.default_rng(3)
+    depth = rng.uniform(0.4, 5.0, 400)
+    depth[:120] = np.repeat(rng.uniform(0.6, 2.0, 12), 10)  # одинаковая глубина: верх за той, что раньше в файле
+    xyz = np.stack([depth, depth * rng.uniform(-0.9, 0.9, 400), depth * rng.uniform(-1.6, 1.6, 400)], axis=1)
+    points = cloud.Cloud(xyz=xyz, rgb=rng.integers(120, 256, (400, 3)).astype(np.uint8))
+    eye, target, black = np.zeros(3), np.array([1.0, 0.0, 0.0]), np.zeros((192, 108, 3))
+
+    def shot(picked, roll, splat):
+        part = cloud.Cloud(xyz=xyz[picked], rgb=points.rgb[picked])
+        return cloud.draw(part, eye, target, 80.0, None, 0.1, (108, 192), black, roll=roll, splat=splat)
+
+    for roll, splat in ((0.0, 0.75), (0.4, cloud.FLY_SPLAT)):
+        expected, layers = np.zeros((192, 108, 3), dtype=np.uint8), np.zeros((192, 108), dtype=int)
+        for index in sorted(range(400), key=lambda i: (-xyz[i, 0], -i)):
+            alone = shot([index], roll, splat)
+            covers = alone.any(axis=2)
+            expected[covers] = alone[covers]
+            layers += covers
+        assert (layers > 1).mean() > 0.2, "точек в кадре достаточно, чтобы закрывать друг друга"
+        assert (shot(range(400), roll, splat) == expected).all()
+
+
+def test_a_wall_in_front_of_the_eye_does_not_eat_the_memory():
+    """22.12: муха вплотную к стене — 25×25 пикселей на каждую из сотен тысяч точек, 1,6–2,5 ГБ на процесс."""
+    ys, zs = np.meshgrid(np.linspace(-0.4, 0.4, 200), np.linspace(-0.7, 0.7, 200))
+    wall = np.stack([np.full(ys.size, 0.7), ys.ravel(), zs.ravel()], axis=1)
+    close = cloud.Cloud(xyz=wall, rgb=np.full((len(wall), 3), 200, dtype=np.uint8))
+    tracemalloc.start()
+    try:
+        frame = cloud.draw(close, np.zeros(3), np.array([1.0, 0.0, 0.0]), 62.0, None, 0.02, (540, 960))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert (frame[480, 270] > 100).all(), "стена в кадре"
+    assert peak < 120e6, f"{peak / 1e6:.0f} МБ на кадр из {len(wall)} точек"
 
 
 def test_the_camera_path_has_no_jumps():
