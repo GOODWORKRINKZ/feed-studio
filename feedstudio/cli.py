@@ -3,6 +3,7 @@
     python -m feedstudio.cli render board.json out.mp4 --brand brand.json --assets DIR [--music track.mp3] [--workers 4]
     python -m feedstudio.cli frame  board.json out.png --brand brand.json --assets DIR --at 12.5
     python -m feedstudio.cli cloud  scan.ply out.mp4 [--seconds 15] [--title …] [--brand brand.json]
+    python -m feedstudio.cli ride   ride.npz out.mp4 --brand brand.json [--seconds 22] [--format post|clip] [--music track.mp3]
     python -m feedstudio.cli album  --profile P --folder DIR --out board.json [--caption-out post.html]
     python -m feedstudio.cli reel   --profile P --folder DIR --out board.json [--caption-out post.html] [--pick a.mp4@2.5,b.mp4]
     python -m feedstudio.cli story  --profile P --since S --until U --out board.json [--media DIR] [--ledger L] [--write]
@@ -26,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import album, cloud, digest, editorial, ledger, library, motion, profile, reel, sources, storyboard, themes, writer
+from . import album, cloud, digest, editorial, ledger, library, motion, profile, reel, ride, sources, storyboard, themes, writer
 from .events import parse_time
 from .sources import folder, jsonl
 
@@ -565,6 +566,44 @@ def cmd_cloud(args) -> int:
     return 0
 
 
+def add_music(video: Path, music: Path, duration: float) -> str:
+    """Музыка под готовый ролик, картинка не перекодируется: трек (из папки — по имени ролика) и его отрезок словами."""
+    from . import music as music_lib
+
+    track = music_lib.pick(music_lib.library(music), video.stem)
+    if track is None:
+        return ""
+    offset = music_lib.best_offset(track, duration) if media_duration(track) > duration + 10 else 0.0
+    mixed = video.with_name(video.stem + ".music.mp4")
+    cmd = [shutil.which("ffmpeg") or "ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", str(video)]
+    cmd += [*music_args(track, duration, offset=offset), "-c:v", "copy", "-movflags", "+faststart", str(mixed)]
+    subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
+    mixed.replace(video)
+    return f"{track.name} с {offset:.1f} с"
+
+
+def cmd_ride(args) -> int:
+    """Проезд робота (карта и трек) → ролик; числа проезда — в stdout (и в --json), для подписи поста."""
+    started = time.time()
+    brand = themes.apply(load_brand(args.brand), args.theme)
+    try:
+        stats = ride.render(args.data, args.out, brand, seconds=args.seconds, title=args.title, fmt=args.format,
+                            crf=args.crf, workers=args.workers)  # fmt: skip
+    except ValueError as exc:
+        print(f"проезд: {exc}", file=sys.stderr)
+        return 1
+    if args.music:
+        stats["music"] = add_music(args.out, args.music, stats["seconds"])
+        print(f"музыка: {stats['music'] or 'треков в папке нет'}")
+    if args.json:
+        args.json.write_text(json.dumps(stats, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"проезд: {stats['percent']} % пола ({stats['covered_m2']} из {stats['floor_m2']} м²), {stats['meters']} м, "
+          f"{stats['ride_time']}, ускорено в {stats['speedup']} раз")  # fmt: skip
+    print(f"готово: {args.out} — {stats['seconds']} с, {stats['frames']} кадров, тема {stats['theme']}, "
+          f"{time.time() - started:.0f} с")  # fmt: skip
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -601,6 +640,19 @@ def main(argv=None) -> int:
     c.add_argument("--crf", type=int, default=20)
     c.add_argument("--workers", type=int, default=4, help="процессов рисуют кадры; 1 — в одном процессе")
     c.add_argument("--json", type=Path, help="числа скана в файл: точек, размах, шаг, длительность")
+    e = sub.add_parser("ride", help="проезд робота (карта и трек, ride.npz) -> ролик: крупный план, взлёт, весь обход за секунды")
+    e.add_argument("data", type=Path, help="файл проезда; поля — в docstring feedstudio/ride.py")
+    e.add_argument("out", type=Path)
+    e.add_argument("--brand", type=Path, required=True)
+    e.add_argument("--theme", choices=sorted(themes.THEMES), default="neon")
+    e.add_argument("--format", choices=sorted(ride.FORMATS), default="post",
+                   help="post — готовый пост 1080×1920; clip — клип 1920×1080 в медиатеку")
+    e.add_argument("--title", default="", help="заголовок в кадре; пусто — из файла проезда")
+    e.add_argument("--seconds", type=float, default=22.0)
+    e.add_argument("--music", type=Path, help="трек или папка треков")
+    e.add_argument("--crf", type=int, default=20)
+    e.add_argument("--workers", type=int, default=4, help="процессов рисуют кадры; 1 — в одном процессе")
+    e.add_argument("--json", type=Path, help="числа проезда в файл: процент, метры, время, отметки, строки финала")
     d = sub.add_parser("digest", help="лента -> сюжеты -> раскадровка дайджеста")
     d.add_argument("--profile", type=Path, required=True)
     d.add_argument("--since", required=True, help="начало окна, ISO (2026-12-12 или 2026-12-12T00:00:00Z)")
@@ -683,7 +735,7 @@ def main(argv=None) -> int:
         "library-check": cmd_library_check, "library-scan": cmd_library_scan, "library-set": cmd_library_set,
         "library-blur": cmd_library_blur,
         "render": cmd_render, "chunk": cmd_chunk, "frame": cmd_frame, "digest": cmd_digest, "story": cmd_story,
-        "ledger": cmd_ledger, "album": cmd_album, "reel": cmd_reel, "cloud": cmd_cloud,
+        "ledger": cmd_ledger, "album": cmd_album, "reel": cmd_reel, "cloud": cmd_cloud, "ride": cmd_ride,
     }
     return commands[args.command](args)
 
