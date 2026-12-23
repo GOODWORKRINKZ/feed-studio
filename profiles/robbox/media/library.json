@@ -294,6 +294,66 @@
    ],
    "title": "Санузел, сантехник, похожий на Марио: ждёт решения владельца",
    "location": "hil"
+  },
+  {
+   "id": "depot-takeoff",
+   "file": "rides/2026-12-22-depot.mp4",
+   "start": 0.3,
+   "len": 6.0,
+   "date": "2026-12-22",
+   "privacy": "ok",
+   "topics": [
+    "nav",
+    "sim"
+   ],
+   "title": "Обход склада: робот крупно, камера взлетает над картой, за ним — закрашенный след",
+   "event_ids": [
+    "gh:krikz/rob_box_project:pr:6946",
+    "gh:krikz/rob_box_project:pr:6958",
+    "gh:krikz/rob_box_project:pr:6990",
+    "gh:krikz/rob_box_project:pr:6993"
+   ],
+   "location": "sim"
+  },
+  {
+   "id": "depot-coverage",
+   "file": "rides/2026-12-22-depot.mp4",
+   "start": 6.0,
+   "len": 8.0,
+   "date": "2026-12-22",
+   "privacy": "ok",
+   "topics": [
+    "nav",
+    "sim"
+   ],
+   "title": "Обход склада за секунды: полоса за полосой, пройденный пол закрашивается",
+   "event_ids": [
+    "gh:krikz/rob_box_project:pr:6946",
+    "gh:krikz/rob_box_project:pr:6958",
+    "gh:krikz/rob_box_project:pr:6990",
+    "gh:krikz/rob_box_project:pr:6993"
+   ],
+   "location": "sim"
+  },
+  {
+   "id": "depot-result",
+   "file": "rides/2026-12-22-depot.mp4",
+   "start": 14.6,
+   "len": 7.0,
+   "date": "2026-12-22",
+   "privacy": "ok",
+   "topics": [
+    "nav",
+    "sim"
+   ],
+   "title": "Итог обхода склада: 88 % пола, оранжевым — куда робот не доехал",
+   "event_ids": [
+    "gh:krikz/rob_box_project:pr:6946",
+    "gh:krikz/rob_box_project:pr:6958",
+    "gh:krikz/rob_box_project:pr:6990",
+    "gh:krikz/rob_box_project:pr:6993"
+   ],
+   "location": "sim"
   }
  ]
 }

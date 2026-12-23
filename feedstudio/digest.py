@@ -116,11 +116,13 @@ def _topic_clips(clips, line: Storyline, phrases, since, until, used, root):
 def _clip_fields(selected: Sequence, root: Path, claims: Sequence[str], story_cfg: dict) -> dict:
     videos = [clip.video_spec(root, claims) for clip in selected]
     fields = {"type": "clip", "video": videos[0] if len(videos) == 1 else videos}
-    if all(clip.location == "hil" for clip in selected):
-        if story_cfg.get("where"):
-            fields["where"] = story_cfg["where"]
-        if story_cfg.get("where_mark"):
-            fields["where_mark"] = story_cfg["where_mark"]
+    places = {clip.location for clip in selected}
+    if len(places) == 1:  # клипы из разных мест: общей подписи нет, метка стоит на каждом кадре
+        location = places.pop()
+        for key in ("where", "where_mark"):
+            text = story_cfg.get(key, {}).get(location)
+            if text:
+                fields[key] = text
     return fields
 
 

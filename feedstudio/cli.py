@@ -2,7 +2,7 @@
 
     python -m feedstudio.cli render board.json out.mp4 --brand brand.json --assets DIR [--music track.mp3] [--workers 4]
     python -m feedstudio.cli frame  board.json out.png --brand brand.json --assets DIR --at 12.5
-    python -m feedstudio.cli cloud  scan.ply out.mp4 [--seconds 15] [--title …] [--brand brand.json]
+    python -m feedstudio.cli cloud  scan.ply out.mp4 [--seconds 15] [--title …] [--brand brand.json] [--music track.mp3]
     python -m feedstudio.cli ride   ride.npz out.mp4 --brand brand.json [--seconds 22] [--format post|clip] [--music track.mp3]
     python -m feedstudio.cli album  --profile P --folder DIR --out board.json [--caption-out post.html]
     python -m feedstudio.cli reel   --profile P --folder DIR --out board.json [--caption-out post.html] [--pick a.mp4@2.5,b.mp4]
@@ -67,7 +67,9 @@ def media_duration(path: Path) -> float:
 
 
 def music_args(music: Path, video_duration: float, xfade: float = 1.5, offset: float = 0.0) -> list:
-    """Музыка под ролик: с отрезка `offset`; короче ролика — склеивается сама с собой кроссфейдом, без шва."""
+    """Музыка под ролик: с отрезка `offset`, одной громкости; короче ролика — склеивается сама с собой кроссфейдом."""
+    from . import music as music_lib
+
     length = media_duration(music) - offset
     copies = 1
     while copies * length - (copies - 1) * xfade < video_duration + 0.5:
@@ -82,7 +84,8 @@ def music_args(music: Path, video_duration: float, xfade: float = 1.5, offset: f
         label = f"x{index}"
         chain.append(f"[{last}][{index}:a]acrossfade=d={xfade}:c1=tri:c2=tri[{label}]")
         last = label
-    chain.append(f"[{last}]afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=1.6[aout]")
+    level = music_lib.level(music, offset, min(length, video_duration))
+    chain.append(f"[{last}]{level},afade=t=in:st=0:d=0.6,afade=t=out:st={fade_out:.2f}:d=1.6[aout]")
     args += ["-filter_complex", ";".join(chain), "-map", "0:v", "-map", "[aout]"]
     args += ["-c:a", "aac", "-b:a", "160k", "-t", f"{video_duration:.3f}"]
     return args
@@ -558,6 +561,9 @@ def cmd_cloud(args) -> int:
     except ValueError as exc:
         print(f"облако: {exc}", file=sys.stderr)
         return 1
+    if args.music:
+        stats["music"] = add_music(args.out, args.music, stats["seconds"], f"{args.ply.stem}-{args.style}-{args.seed}")
+        print(f"музыка: {stats['music'] or 'треков в папке нет'}")
     line = json.dumps(stats, ensure_ascii=False)
     if args.json:
         Path(args.json).write_text(line + "\n", encoding="utf-8")
@@ -566,11 +572,14 @@ def cmd_cloud(args) -> int:
     return 0
 
 
-def add_music(video: Path, music: Path, duration: float) -> str:
-    """Музыка под готовый ролик, картинка не перекодируется: трек (из папки — по имени ролика) и его отрезок словами."""
+def add_music(video: Path, music: Path, duration: float, key: str) -> str:
+    """Музыка под готовый ролик, картинка не перекодируется; ответ — трек и его отрезок словами.
+
+    Трек из папки выбирает `key` — имя данных, а не ролика: у агента студии ролик всегда `ride.mp4`,
+    и по имени ролика все его посты звучали бы одинаково."""
     from . import music as music_lib
 
-    track = music_lib.pick(music_lib.library(music), video.stem)
+    track = music_lib.pick(music_lib.library(music), key)
     if track is None:
         return ""
     offset = music_lib.best_offset(track, duration) if media_duration(track) > duration + 10 else 0.0
@@ -593,7 +602,7 @@ def cmd_ride(args) -> int:
         print(f"проезд: {exc}", file=sys.stderr)
         return 1
     if args.music:
-        stats["music"] = add_music(args.out, args.music, stats["seconds"])
+        stats["music"] = add_music(args.out, args.music, stats["seconds"], args.data.stem)
         print(f"музыка: {stats['music'] or 'треков в папке нет'}")
     if args.json:
         args.json.write_text(json.dumps(stats, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -637,6 +646,7 @@ def main(argv=None) -> int:
     c.add_argument("--subtitle", default="")
     c.add_argument("--brand", type=Path, help="шрифт и цвет подписи — из бренда канала")
     c.add_argument("--accent", choices=["accent", "hot"], default="accent")
+    c.add_argument("--music", type=Path, help="трек или папка треков (чередуются по имени скана и пути камеры)")
     c.add_argument("--crf", type=int, default=20)
     c.add_argument("--workers", type=int, default=4, help="процессов рисуют кадры; 1 — в одном процессе")
     c.add_argument("--json", type=Path, help="числа скана в файл: точек, размах, шаг, длительность")
@@ -649,7 +659,7 @@ def main(argv=None) -> int:
                    help="post — готовый пост 1080×1920; clip — клип 1920×1080 в медиатеку")
     e.add_argument("--title", default="", help="заголовок в кадре; пусто — из файла проезда")
     e.add_argument("--seconds", type=float, default=22.0)
-    e.add_argument("--music", type=Path, help="трек или папка треков")
+    e.add_argument("--music", type=Path, help="трек или папка треков (чередуются по имени файла проезда)")
     e.add_argument("--crf", type=int, default=20)
     e.add_argument("--workers", type=int, default=4, help="процессов рисуют кадры; 1 — в одном процессе")
     e.add_argument("--json", type=Path, help="числа проезда в файл: процент, метры, время, отметки, строки финала")

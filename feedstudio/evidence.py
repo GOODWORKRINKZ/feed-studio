@@ -9,6 +9,8 @@ from typing import Sequence
 
 ILLUSTRATION = "Иллюстрация"
 NOTICE = "Кадры с пометкой «Иллюстрация» — контекст, а не проверка нововведений."
+# Место записи -> слово на кадре. hil — стенд (живой робот или мостик в виртуальном этаже), sim — чистый симулятор.
+PLACE_MARKS = {"hil": "СИМУЛЯТОР", "sim": "СИМУЛЯТОР"}
 
 
 def _videos(scene: dict) -> list:
@@ -35,7 +37,7 @@ def clip_mark(video: dict) -> str:
         day = ""
     if day and ref.get("date_basis") == "received":
         day = f"ЗАГРУЖЕНО {day}"
-    suffix = "СИМУЛЯТОР" if ref.get("location") == "hil" else ""
+    suffix = PLACE_MARKS.get(ref.get("location"), "")
     return " · ".join(part for part in (label, day, suffix) if part)
 
 

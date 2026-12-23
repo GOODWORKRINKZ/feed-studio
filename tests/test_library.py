@@ -52,6 +52,15 @@ def test_scan_adds_check_clips_once_then_human_decides(tmp_path):
         library.update(tmp_path, "нет-такого", privacy="ok")
 
 
+def test_every_place_of_a_channel_clip_is_named_on_screen_and_in_the_post():
+    robbox = ROOT / "profiles" / "robbox"
+    story = profile.load_profile(robbox / "profile.json").editorial["story"]
+    places = {clip.location for clip in library.load(robbox / "media" / "library.json")}
+    assert places == {"hil", "sim"}
+    for place in places:
+        assert evidence.PLACE_MARKS[place] and story["where"][place] and story["where_mark"][place]
+
+
 def test_local_clip_overrides_profile_clip_with_the_same_id(tmp_path):
     profile_lib = tmp_path / "profile_library.json"
     profile_lib.write_text(json.dumps({"items": [{"id": "a", "file": "q/a.mp4", "start": 1, "len": 5, "date": "2026-12-15",
