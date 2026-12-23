@@ -265,6 +265,15 @@ def small_channel(folder: Path) -> Path:
     return path
 
 
+def test_a_repeated_command_keeps_the_look_and_the_track(tmp_path):
+    track = tmp_path / "95.mp3"
+    asked = ["post", "out.mp4", "--theme=led", "--music", str(tmp_path), "--title", "Первый проезд", "--clip", "a.mp4"]
+    pinned = cli._pinned(asked, {"--theme": "led", "--music": track})
+    assert pinned == ["post", "out.mp4", "--title", "Первый проезд", "--clip", "a.mp4", "--theme", "led", "--music", str(track)]
+    assert cli._pinned(pinned, {"--theme": "led", "--music": track}) == pinned, "повтор повтора — та же команда"
+    assert cli._pinned(asked[:2] + asked[5:], {"--theme": "neon", "--music": None})[-4:] == ["--clip", "a.mp4", "--theme", "neon"]
+
+
 @pytest.mark.skipif(not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")), reason="нет ffmpeg/ffprobe")
 def test_one_command_turns_ready_footage_into_a_post(tmp_path, capsys):
     prof = small_channel(tmp_path)
@@ -295,6 +304,7 @@ def test_one_command_turns_ready_footage_into_a_post(tmp_path, capsys):
     assert board["clips"] == ["ride.mp4", "poster.png"] and storyboard.load(work / "board.json") == board
     again = shlex.split(board["command"])
     assert again[:len(command)] == command and f"{clip}@0.5+4=Едет сам" in again, "повторить команду с поправкой"
+    assert again[-2:] == ["--theme", board["theme"]], "новый заголовок не сменит оформление"
     assert cli.main([*command, "--clip", f"{clip}@4+3", "--clip", "нет-такого.mp4"]) == 1
     said = capsys.readouterr().err.splitlines()
     assert len(said) == 2 and all(line.startswith("пост: ") for line in said), "обе причины и ни кадра рендера"
