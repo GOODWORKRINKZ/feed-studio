@@ -227,7 +227,8 @@ def _render(args) -> Optional[dict]:
     pruned = motion.prune_clip_cache()
     if pruned:
         print(f"кэш кадров: убрано давних клипов — {pruned}")
-    return {"video": video, "cover": cover, "music": f"{track.name} с {offset:.1f} с" if track is not None else ""}
+    music = f"{track.name} с {offset:.1f} с" if track is not None else ""
+    return {"video": video, "cover": cover, "music": music, "track": track}
 
 
 def cover_path(video: Path) -> Path:
@@ -371,6 +372,21 @@ def _library(prof, media: Optional[Path]) -> list:
     return library.load_all(path if path.exists() else None, media)
 
 
+def _pinned(argv: list, values: dict) -> list:
+    """Команда, повтор которой оставит оформление и музыку: сами они выбираются по id раскадровки, а он — от заголовка,
+    и правка одного слова в заголовке сменила бы и цвета, и трек."""
+    chosen = {name: str(value) for name, value in values.items() if value}
+    kept, skip = [], False
+    for word in argv:
+        if skip:
+            skip = False
+        elif word in chosen:
+            skip = True
+        elif word.partition("=")[0] not in chosen:
+            kept.append(word)
+    return kept + [word for pair in chosen.items() for word in pair]
+
+
 def cmd_post(args) -> int:
     """Готовые кадры -> пост: раскадровка, рендер, музыка и обложка одной командой."""
     try:
@@ -387,6 +403,9 @@ def cmd_post(args) -> int:
                                               music=args.music, preset="medium", workers=args.workers))
         if made is None:
             return 1
+        if args.board_out:
+            board["command"] = shlex.join(_pinned(args.argv, {"--theme": board["theme"], "--music": made["track"]}))
+            args.board_out.write_text(json.dumps(board, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         if args.music and not made["music"]:
             notes.append("ролик без музыки: треков в папке нет")
         result = post.summary(prof, board, [scene.duration for scene in made["video"].scenes], notes, made["music"], str(made["cover"]))
