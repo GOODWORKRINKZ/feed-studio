@@ -111,7 +111,7 @@ def mixed_sound(tmp_path: Path, track: Path, seconds: float) -> tuple:
     """Ролик без звука + музыка движка -> (громкость LUFS, истинный пик dBFS) того, что услышит зритель."""
     video = tmp_path / f"{track.stem}.mp4"
     subprocess.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-f", "lavfi", "-i", f"color=black:s=64x64:r=10:d={seconds}", str(video)], check=True)
-    cli.add_music(video, track, seconds)
+    cli.add_music(video, track, seconds, key="")
     report = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(video), "-map", "0:a:0", "-af",
                              "ebur128=peak=true:framelog=verbose", "-f", "null", "-"], check=True, capture_output=True, text=True).stderr
     return tuple(float(re.findall(rf"\b{name}:\s*(-?(?:\d+(?:\.\d+)?|inf))", report)[-1]) for name in ("I", "Peak"))

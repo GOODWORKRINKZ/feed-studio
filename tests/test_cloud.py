@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from feedstudio import cli, cloud
+from feedstudio import cli, cloud, music
 
 
 def room(step=0.05, size=(3.0, 4.0, 2.4), origin=(0.8, 1.2)):
@@ -125,6 +125,10 @@ def test_cli_renders_a_vertical_video_a_cover_and_the_numbers(tmp_path, capsys):
     ply = cloud.write_ply(tmp_path / "scan.ply", room(step=0.1))
     out = tmp_path / "flight.mp4"
     stats_path = tmp_path / "stats.json"
+    tracks = tmp_path / "tracks"
+    tracks.mkdir()
+    for name in ("a.mp3", "b.mp3", "c.mp3"):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=4", str(tracks / name)], check=True)
     original = cloud.render
 
     def small(*args, **kwargs):
@@ -134,16 +138,17 @@ def test_cli_renders_a_vertical_video_a_cover_and_the_numbers(tmp_path, capsys):
     try:
         brand = Path(__file__).resolve().parent.parent / "profiles" / "robbox" / "brand.json"
         assert cli.main(["cloud", str(ply), str(out), "--title", "Мастерская в 3D", "--json", str(stats_path),
-                         "--brand", str(brand)]) == 0  # fmt: skip
+                         "--brand", str(brand), "--music", str(tracks)]) == 0  # fmt: skip
     finally:
         cloud.render = saved
-    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height,pix_fmt", "-of", "json",
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=width,height,pix_fmt,codec_type", "-of", "json",
                             str(out)], capture_output=True, text=True, check=True)  # fmt: skip
-    stream = json.loads(probe.stdout)["streams"][0]
+    stream, sound = json.loads(probe.stdout)["streams"]
     assert (stream["width"], stream["height"], stream["pix_fmt"]) == (216, 384, "yuv420p")
     assert (tmp_path / "flight.cover.jpg").is_file(), "обложка для ленты Telegram"
     stats = json.loads(stats_path.read_text(encoding="utf-8"))
     assert stats["points"] > 1000 and stats["frames"] == 30
+    assert sound["codec_type"] == "audio" and stats["music"].startswith(music.pick(music.library(tracks), "scan-orbit-0").name)
     assert "облако:" in capsys.readouterr().out
 
 

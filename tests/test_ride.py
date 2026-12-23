@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PIL import Image
 
-from feedstudio import cli, ride
+from feedstudio import cli, music, ride
 
 BRAND = Path(__file__).resolve().parent.parent / "profiles" / "robbox" / "brand.json"
 CELL = 0.05
@@ -272,16 +272,18 @@ def test_the_last_lines_say_only_what_the_data_says(brand):
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="нет ffmpeg")
 def test_cli_renders_the_video_with_music_a_cover_and_the_numbers(tmp_path, capsys):
-    data = save(tmp_path / "ride.npz", room(snake(), title="Комната без рук", place="комната 4×3 м", simulated=True))
+    data = save(tmp_path / "2026-12-22-room.npz", room(snake(), title="Комната без рук", place="комната 4×3 м", simulated=True))
     colors = dict(json.loads(BRAND.read_text(encoding="utf-8")), fps=1)
     colors["font"] = str(BRAND.parent / colors["font"])
     slow = tmp_path / "brand.json"
     slow.write_text(json.dumps(colors), encoding="utf-8")
-    tone = tmp_path / "tone.mp3"
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=4", str(tone)], check=True)
+    tracks = tmp_path / "tracks"
+    tracks.mkdir()
+    for name in ("a.mp3", "b.mp3", "c.mp3"):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=4", str(tracks / name)], check=True)
     out, numbers = tmp_path / "ride.mp4", tmp_path / "ride.json"
     assert cli.main(["ride", str(data), str(out), "--brand", str(slow), "--seconds", "6", "--workers", "2",
-                     "--music", str(tone), "--json", str(numbers), "--format", "clip"]) == 0  # fmt: skip
+                     "--music", str(tracks), "--json", str(numbers), "--format", "clip"]) == 0  # fmt: skip
     probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height,pix_fmt,nb_frames",
                             "-of", "json", str(out)], capture_output=True, text=True, check=True)  # fmt: skip
     streams = {stream["codec_type"]: stream for stream in json.loads(probe.stdout)["streams"]}
@@ -291,7 +293,9 @@ def test_cli_renders_the_video_with_music_a_cover_and_the_numbers(tmp_path, caps
     with Image.open(tmp_path / "ride.cover.jpg") as cover:
         assert cover.size == (1920, 1080)
     told = json.loads(numbers.read_text(encoding="utf-8"))
-    assert told["title"] == "Комната без рук" and told["simulated"] and told["frames"] == 6 and told["music"].startswith("tone.mp3")
+    assert told["title"] == "Комната без рук" and told["simulated"] and told["frames"] == 6
+    by_data, by_video = (music.pick(music.library(tracks), path.stem).name for path in (data, out))
+    assert by_data != by_video and told["music"].startswith(by_data), "ролик агента всегда ride.mp4 — трек по имени данных"
     assert 80 < told["percent"] < 100 and told["meters"] == pytest.approx(7 * 3.1 + 6 * 0.35, abs=1.5)
     said = capsys.readouterr().out
     assert f"проезд: {told['percent']} % пола" in said and "готово:" in said
