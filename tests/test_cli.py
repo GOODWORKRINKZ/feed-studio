@@ -81,3 +81,23 @@ def test_a_chunk_asks_x264_for_few_threads_and_a_short_lookahead(tmp_path, monke
     seen.clear()
     assert cli.main(args[:-4]) == 0
     assert "-threads" not in seen[0] and "-x264-params" not in seen[0], "без флагов — как решит ffmpeg"
+
+
+def test_folders_for_the_results_are_ready_before_the_work(tmp_path, monkeypatch, capsys):
+    """Агент студии 23.12: `ride --json work/ride.json` без каталога work рисовал ролик 4 минуты и падал на записи чисел."""
+    from feedstudio import cli, ride
+
+    numbers, video, seen = tmp_path / "work" / "ride.json", tmp_path / "out" / "ride.mp4", []
+
+    def render(data, out, *args, **kwargs):
+        seen.append((numbers.parent.is_dir(), out.parent.is_dir()))
+        raise ValueError("дальше рисовать незачем")
+
+    monkeypatch.setattr(ride, "render", render)
+    command = ["ride", "a.npz", str(video), "--brand", str(ROOT / "profiles/robbox/brand.json"), "--json"]
+    assert cli.main([*command, str(numbers)]) == 1
+    assert seen == [(True, True)]
+    capsys.readouterr()
+    (tmp_path / "taken").write_text("это файл, а не каталог", encoding="utf-8")
+    assert cli.main([*command, str(tmp_path / "taken" / "ride.json")]) == 1
+    assert len(seen) == 1 and "некуда писать результат" in capsys.readouterr().err, "отказ сразу, а не после рендера"
