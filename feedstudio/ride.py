@@ -19,9 +19,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
-import multiprocessing
-import shutil
-import subprocess
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,7 +27,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-from . import motion
+from . import frames, motion
 from .motion import RS, Brand, chip, clamp, composite, ease_in_out_cubic, ease_out_cubic, lerp, phase, text_sprite
 
 WALL_M = 0.6  # м: высота стен и ящиков в кадре. Карта лидара плоская, высоты в ней нет — это условность рисунка
@@ -931,38 +928,10 @@ def render(data: Path, out: Path, brand: Brand, seconds: float = 22.0, title: st
         raise ValueError(f"формат {fmt!r}: нужен {' или '.join(FORMATS)}")
     if seconds < 6:
         raise ValueError("короче 6 с проезд не показать: на разгон и финал не остаётся места")
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
-        raise RuntimeError("нет ffmpeg в PATH")
     args = (Path(data), brand, float(seconds), title, fmt)
     _setup(args)
     film = _JOB["film"]
     total, size = int(round(seconds * brand.fps)), (film.brand.width, film.brand.height)
-    out = Path(out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [ffmpeg, "-y", "-nostdin", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{size[0]}x{size[1]}",
-           "-r", str(brand.fps), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p",
-           "-movflags", "+faststart", str(out)]  # fmt: skip
-    encoder = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-    pool, last = None, b""
-    try:
-        frames = map(_frame, range(total))
-        if workers > 1:
-            methods = multiprocessing.get_all_start_methods()
-            context = multiprocessing.get_context("fork" if "fork" in methods else "spawn")
-            pool = context.Pool(workers, initializer=_setup, initargs=(args,))
-            frames = pool.imap(_frame, range(total), chunksize=4)
-        for index, last in enumerate(frames):
-            encoder.stdin.write(last)
-            if progress:
-                progress(index + 1, total)
-    finally:
-        if pool is not None:
-            pool.terminate()
-            pool.join()
-        encoder.stdin.close()
-        code = encoder.wait()
-    if code != 0:
-        raise RuntimeError(f"ffmpeg закончил с кодом {code}")
-    Image.frombytes("RGB", size, last).save(out.with_name(out.stem + ".cover.jpg"), quality=90)
+    pictures = frames.ordered(_frame, total, workers, _setup, (args,))
+    frames.encode(pictures, Path(out), size, brand.fps, total, crf, progress)
     return dict(film.summary(), seconds=round(total / brand.fps, 2), frames=total, format=fmt, theme=brand.theme)
