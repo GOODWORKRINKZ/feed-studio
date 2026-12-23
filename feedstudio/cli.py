@@ -104,6 +104,18 @@ def board_crf(args) -> int:
     return int(storyboard.load(args.board).get("crf", DEFAULT_CRF))
 
 
+OUTPUTS = ("out", "json", "caption_out", "events", "sheet")  # аргументы, по которым команды пишут файлы
+
+
+def prepare_outputs(args) -> None:
+    """Каталоги под файлы результата — до работы. Рендер идёт минуты, и запись чисел в каталог, которого нет,
+    роняла команду на последнем шаге: агент студии рисовал тот же ролик второй раз."""
+    for name in OUTPUTS:
+        path = getattr(args, name, None)
+        if isinstance(path, Path):  # --json у команд медиатеки — флаг, а не файл
+            path.parent.mkdir(parents=True, exist_ok=True)
+
+
 def cmd_chunk(args) -> int:
     video = build_video(args.board, args.brand, args.assets, args.theme)
     video.render(Path(args.out), crf=board_crf(args), preset=args.preset, frame_range=(args.first, args.last),
@@ -285,10 +297,8 @@ def cmd_album(args) -> int:
     except (OSError, ValueError) as exc:
         print(f"фотодневник: {exc}", file=sys.stderr)
         return 1
-    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(board, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if args.caption_out:
-        args.caption_out.parent.mkdir(parents=True, exist_ok=True)
         args.caption_out.write_text(board["caption"] + "\n", encoding="utf-8")
     for item in skipped:
         print(f"пропущено {item['path']}: {item['reason']}", file=sys.stderr)
@@ -328,10 +338,8 @@ def cmd_reel(args) -> int:
     except (OSError, ValueError) as exc:
         print(f"ролик: {exc}", file=sys.stderr)
         return 1
-    args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(board, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if args.caption_out:
-        args.caption_out.parent.mkdir(parents=True, exist_ok=True)
         args.caption_out.write_text(board["caption"] + "\n", encoding="utf-8")
     for item in skipped:
         print(f"пропущено {item['path']}: {item['reason']}", file=sys.stderr)
@@ -741,6 +749,11 @@ def main(argv=None) -> int:
     lb.add_argument("--off", action="store_true", help="убрать размытую копию; клип снова ждёт проверки")
     lb.add_argument("--json", action="store_true", help="вывод одной строкой JSON: {clip, stats} — для скрипта студии")
     args = parser.parse_args(argv)
+    try:
+        prepare_outputs(args)
+    except OSError as exc:
+        print(f"некуда писать результат: {exc}", file=sys.stderr)
+        return 1
     commands = {
         "library-check": cmd_library_check, "library-scan": cmd_library_scan, "library-set": cmd_library_set,
         "library-blur": cmd_library_blur,
