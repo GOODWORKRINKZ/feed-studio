@@ -1,6 +1,7 @@
 """Готовые кадры -> пост: что просят показать, чего показывать нельзя, время на слова, команда целиком."""
 
 import json
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -258,7 +259,8 @@ def small_channel(folder: Path) -> Path:
     path = folder / "profile.json"
     path.write_text(json.dumps({
         "id": "tiny", "title": "Дневник", "brand": "brand.json", "schedule": {"slots": [{"day": "tue", "time": "10:00"}]},
-        "editorial": {"theme": "neon", "digest": {"outro_title": "ДНЕВНИК", "mascot_outro": "face.gif"}},
+        "editorial": {"theme": "neon", "digest": {"outro_title": "ДНЕВНИК", "mascot_outro": "face.gif"},
+                      "story": {"where": {"sim": "Кадры — не съёмка."}}},
     }, ensure_ascii=False), encoding="utf-8")
     return path
 
@@ -273,11 +275,12 @@ def test_one_command_turns_ready_footage_into_a_post(tmp_path, capsys):
     frames = [Image.new("RGB", (63, 10), (0, index * 60, 0)) for index in range(4)]
     frames[0].save(tmp_path / "face.gif", save_all=True, append_images=frames[1:], duration=200, loop=0)
     work, out = tmp_path / "work", tmp_path / "out" / "post.mp4"
-    command = ["post", str(out), "--profile", str(prof), "--title", "Первый проезд", "--workers", "2"]
+    command = ["post", str(out), "--profile", str(prof), "--title", "Первый проезд", "--where", "sim", "--workers", "2"]
     assert cli.main([*command, "--clip", f"{clip}@0.5+4=Едет сам", "--clip", str(photo), "--json", str(work / "post.json"),
                      "--sheet", str(work / "sheet.jpg"), "--board-out", str(work / "board.json")]) == 0
     printed = capsys.readouterr().out
     assert "4.0 с в рамке: ride.mp4 0:00.5+4 — «Едет сам»" in printed
+    assert "скажи в подписи: Кадры — не съёмка." in printed and "!" not in printed
     told = json.loads((work / "post.json").read_text(encoding="utf-8"))
     probe = json.loads(subprocess.run(
         ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,width,height:format=duration", "-of", "json", str(out)],
@@ -290,6 +293,8 @@ def test_one_command_turns_ready_footage_into_a_post(tmp_path, capsys):
     # сохранённая раскадровка собирается заново обычным render
     board = json.loads((work / "board.json").read_text(encoding="utf-8"))
     assert board["clips"] == ["ride.mp4", "poster.png"] and storyboard.load(work / "board.json") == board
+    again = shlex.split(board["command"])
+    assert again[:len(command)] == command and f"{clip}@0.5+4=Едет сам" in again, "повторить команду с поправкой"
     assert cli.main([*command, "--clip", f"{clip}@4+3", "--clip", "нет-такого.mp4"]) == 1
     said = capsys.readouterr().err.splitlines()
     assert len(said) == 2 and all(line.startswith("пост: ") for line in said), "обе причины и ни кадра рендера"

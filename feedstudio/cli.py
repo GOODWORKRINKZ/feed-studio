@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -378,6 +379,7 @@ def cmd_post(args) -> int:
         board, notes = post.make_board(
             prof, args.clip, args.title, args.point, chip=args.chip, where=args.where, theme=args.theme, seconds=args.seconds,
             clips=_library(prof, args.media), media=args.media, assets=assets, music=bool(args.music), unchecked=args.unchecked)
+        board["command"] = shlex.join(args.argv)  # переделать пост — повторить команду с поправкой
         with tempfile.TemporaryDirectory(prefix="fs_post_") as tmp:
             path = args.board_out or Path(tmp) / "board.json"
             path.write_text(json.dumps(board, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
@@ -400,6 +402,8 @@ def cmd_post(args) -> int:
         words = " / ".join(scene.get("words") or [])
         print(f"  {scene['seconds']:4.1f} с {scene['look']}" + (f": {scene['clip']}" if "clip" in scene else "")
               + (f" {scene['window']}" if "window" in scene else "") + (f" — «{words}»" if words else ""))
+    for phrase in result["where"]:
+        print(f"скажи в подписи: {phrase}")
     for note in result["notes"]:
         print(f"! {note}")
     return 0
@@ -849,6 +853,7 @@ def main(argv=None) -> int:
     lb.add_argument("--off", action="store_true", help="убрать размытую копию; клип снова ждёт проверки")
     lb.add_argument("--json", action="store_true", help="вывод одной строкой JSON: {clip, stats} — для скрипта студии")
     args = parser.parse_args(argv)
+    args.argv = list(sys.argv[1:] if argv is None else argv)
     try:
         prepare_outputs(args)
     except OSError as exc:
