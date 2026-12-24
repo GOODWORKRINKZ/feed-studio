@@ -7,14 +7,14 @@
     python -m feedstudio.cli album  --profile P --folder DIR --out board.json [--caption-out post.html]
     python -m feedstudio.cli reel   --profile P --folder DIR --out board.json [--caption-out post.html] [--pick a.mp4@2.5,b.mp4]
     python -m feedstudio.cli post   out.mp4 --profile P [--media DIR] --clip "ЧТО[@начало+длина][=подпись]" [--clip …] --title …
-                                    [--point … --point …] [--music DIR] [--json F] [--sheet F]
+                                    [--point … --point …] [--music DIR | --own-sound] [--json F] [--sheet F]
                                     (готовые кадры -> пост одной командой; ЧТО — id клипа медиатеки, видео, GIF или фото)
     python -m feedstudio.cli library-list --profile P --media DIR [--topic T] [--all]
     python -m feedstudio.cli story  --profile P --since S --until U --out board.json [--media DIR] [--ledger L] [--write]
                                     (код 3 — сюжета нет, слот пропускается)
 
 `render` режет кадры на куски по числу процессов, каждый кусок кодирует свой ffmpeg,
-потом куски склеиваются без перекодирования (concat) и кладётся музыка.
+потом куски склеиваются без перекодирования (concat) и кладётся музыка — или звук самих записей (`sound`).
 """
 
 from __future__ import annotations
@@ -32,7 +32,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from . import album, cloud, digest, editorial, ledger, library, motion, post, profile, reel, ride, sources, storyboard, themes, writer
+from . import (album, cloud, digest, editorial, ledger, library, motion, post, profile, reel, ride, sound, sources, storyboard,
+               themes, writer)
 from .events import parse_time
 from .sources import folder, jsonl
 
@@ -175,7 +176,7 @@ def cmd_render(args) -> int:
 
 
 def _render(args) -> Optional[dict]:
-    """Кадры кусками, склейка, музыка, обложка. Ответ — что получилось; None — ролик не собрался (причина уже в stderr)."""
+    """Кадры кусками, склейка, звук, обложка. Ответ — что получилось; None — ролик не собрался (причина уже в stderr)."""
     started = time.time()
     video = build_video(args.board, args.brand, args.assets, args.theme)
     tmp = Path(tempfile.mkdtemp(prefix="feedstudio_"))
@@ -209,9 +210,14 @@ def _render(args) -> Optional[dict]:
     listing.write_text("".join(f"file '{seg.as_posix()}'\n" for seg, _ in procs), encoding="utf-8")
     ffmpeg = shutil.which("ffmpeg")
     cmd = [ffmpeg, "-nostdin", "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(listing)]
+    own = [] if args.music or storyboard.load(args.board).get("sound") != "own" else sound.plan(video)
+    heard = sound.heard(own)
     if track is not None:
         print(f"музыка: {track.name} с {offset:.1f} с{note}")
         cmd += music_args(track, video.duration, offset=offset)
+    elif own:
+        print("звук съёмки: " + "; ".join(heard))
+        cmd += sound.mix_args(own, video.duration)
     cmd += ["-c:v", "copy", "-movflags", "+faststart", str(args.out)]
     code = subprocess.call(cmd, stdin=subprocess.DEVNULL)  # ffmpeg иначе читает stdin и съедает скрипт из `bash -s`
     shutil.rmtree(tmp, ignore_errors=True)
@@ -228,7 +234,7 @@ def _render(args) -> Optional[dict]:
     if pruned:
         print(f"кэш кадров: убрано давних клипов — {pruned}")
     music = f"{track.name} с {offset:.1f} с" if track is not None else ""
-    return {"video": video, "cover": cover, "music": music, "track": track}
+    return {"video": video, "cover": cover, "music": music, "track": track, "sound": heard}
 
 
 def cover_path(video: Path) -> Path:
@@ -394,7 +400,8 @@ def cmd_post(args) -> int:
         assets = args.assets or prof.root
         board, notes = post.make_board(
             prof, args.clip, args.title, args.point, chip=args.chip, where=args.where, theme=args.theme, seconds=args.seconds,
-            clips=_library(prof, args.media), media=args.media, assets=assets, music=bool(args.music), unchecked=args.unchecked)
+            clips=_library(prof, args.media), media=args.media, assets=assets, music=bool(args.music), unchecked=args.unchecked,
+            own_sound=args.own_sound)
         board["command"] = shlex.join(args.argv)  # переделать пост — повторить команду с поправкой
         with tempfile.TemporaryDirectory(prefix="fs_post_") as tmp:
             path = args.board_out or Path(tmp) / "board.json"
@@ -408,7 +415,8 @@ def cmd_post(args) -> int:
             args.board_out.write_text(json.dumps(board, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         if args.music and not made["music"]:
             notes.append("ролик без музыки: треков в папке нет")
-        result = post.summary(prof, board, [scene.duration for scene in made["video"].scenes], notes, made["music"], str(made["cover"]))
+        result = post.summary(prof, board, [scene.duration for scene in made["video"].scenes], notes, made["music"],
+                              str(made["cover"]), made["sound"])
         if args.json:
             args.json.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
         if args.sheet:
@@ -815,8 +823,10 @@ def main(argv=None) -> int:
     o.add_argument("--theme", default="", choices=("",) + tuple(themes.THEMES), help="пусто — чередуется сама")
     o.add_argument("--seconds", type=float, default=post.SECONDS, help="длина поста, если окна клипов не названы целиком")
     o.add_argument("--music", type=Path, help="трек или папка треков (чередуются по постам)")
+    o.add_argument("--own-sound", action="store_true",
+                   help="звучат сами записи: робот поёт, играет или говорит — под его кадрами слышно его; с --music не сочетается")
     o.add_argument("--assets", type=Path, help="папка анимаций (маскот финала); пусто — папка профиля")
-    o.add_argument("--json", type=Path, help="что получилось — в файл: сцены, окна, слова, место съёмки, музыка, примечания")
+    o.add_argument("--json", type=Path, help="что получилось — в файл: сцены, окна, слова, место съёмки, музыка или звук записей, примечания")
     o.add_argument("--sheet", type=Path, help="лист кадров готового поста (JPG или PNG) — посмотреть глазами")
     o.add_argument("--board-out", type=Path, help="сохранить раскадровку: поправить руками и пересобрать через render")
     o.add_argument("--workers", type=int, default=4)

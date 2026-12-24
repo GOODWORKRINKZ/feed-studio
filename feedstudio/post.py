@@ -20,7 +20,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
-from . import checks, digest, editorial, library, motion, reel, themes
+from . import checks, digest, editorial, library, motion, reel, sound, themes
 from .album import video_duration
 from .library import Clip
 
@@ -504,6 +504,37 @@ def finale(prof, assets: Optional[Path], notes: List[str]) -> dict:
     return scene
 
 
+def _places(prof, own_sound: bool) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """Место съёмки словами: фраза для подписи и метка в кадр. Под звук самих записей — свои: обычные обещают, что его нет."""
+    story = prof.editorial.get("story") or {}
+    aloud = (story.get("own_sound") or {}) if own_sound else {}
+    return tuple({**(story.get(name) or {}), **(aloud.get(name) or {})} for name in ("where", "where_mark"))
+
+
+def _sound_problems(materials: Sequence[Material], music: bool, unchecked: bool) -> List[str]:
+    """Почему нельзя включить звук самих записей."""
+    found = []
+    if music:
+        found.append("звучит что-то одно: сами записи (--own-sound) или трек (--music) — убери одно")
+    unheard = [item.name for item in materials if any(span.about for span in item.spans)]
+    if unheard and not unchecked:
+        found.append(f"{', '.join(unheard)}: в медиатеке проверяли кадры, а звук никто не слушал — в нём бывают имена и чужие "
+                     "разговоры; если владелец канала сам прислал или назвал этот ролик — добавь --unchecked")
+    records = [item for item in materials if item.kind == "video"]
+    if not any(sound.audio_seconds(item.spans[0].path) for item in records):
+        found.append((f"звука съёмки нет: в записях только картинка ({', '.join(item.name for item in records)})" if records
+                      else "звука съёмки нет: среди кадров ни одной записи") + " — убери --own-sound или положи трек (--music)")
+    return found
+
+
+def _silent_notes(materials: Sequence[Material]) -> List[str]:
+    """Записи без звуковой дорожки, когда у остальных он есть: что будет слышно под ними."""
+    silent = [item.name for item in materials if item.kind == "video" and not sound.audio_seconds(item.spans[0].path)]
+    if not silent:
+        return []
+    return [f"без звука: {', '.join(dict.fromkeys(silent))} — под этими кадрами слышно предыдущую запись, а в начале ролика — тишина"]
+
+
 def _reference(span: Span, where: str) -> dict:
     """Место и день кадров — из клипов медиатеки; `where` — только кадрам, о которых она не знает."""
     places = {clip.location for clip in span.about}
@@ -565,12 +596,13 @@ def _cut_notes(materials: Sequence[Material], shots: Sequence[Shot]) -> List[str
 
 def make_board(prof, values: Sequence[str], title: str, points: Sequence[str] = (), chip: str = "", where: str = "",
                theme: str = "", seconds: float = SECONDS, clips: Sequence[Clip] = (), media: Optional[Path] = None,
-               assets: Optional[Path] = None, music: bool = False, unchecked: bool = False) -> Tuple[dict, List[str]]:
+               assets: Optional[Path] = None, music: bool = False, unchecked: bool = False,
+               own_sound: bool = False) -> Tuple[dict, List[str]]:
     """Раскадровка поста и примечания к ней. Всё, что мешает его собрать, — одним `PostError`.
 
     `values` — строки `--clip`; `points` — фразы под клипами без своей подписи; `where` — место кадров, о которых медиатека
     не знает; `music` — под ролик ляжет музыка, и сценам нужен запас до доли; `unchecked` — человек сам прислал или назвал
-    эти кадры, и непроверенное показывать можно (запрещённое — нельзя никогда)."""
+    эти кадры, и непроверенное показывать можно (запрещённое — нельзя никогда); `own_sound` — звучат сами записи."""
     title, chip = " ".join(title.split()), " ".join(chip.split())
     points = [point for point in (" ".join(point.split()) for point in points) if point]
     notes: List[str] = []
@@ -592,8 +624,9 @@ def make_board(prof, values: Sequence[str], title: str, points: Sequence[str] = 
         problems.append(f"клипов в посте — от 1 до {MAX_CLIPS}, а названо {len(values)}")
     if not title:
         problems.append("нужен заголовок (--title)")
-    story = prof.editorial.get("story") or {}
-    places = story.get("where") or {}
+    if own_sound and materials:
+        problems += _sound_problems(materials, music, unchecked)
+    places, marks = _places(prof, own_sound)
     if where and where not in places:
         problems.append(f"места «{where}» в профиле нет" + (f", есть: {', '.join(places)}" if places else ""))
     problems += _word_problems(prof, [("заголовок", title, TITLE_MAX), ("рубрика", chip, CHIP_MAX),
@@ -611,9 +644,9 @@ def make_board(prof, values: Sequence[str], title: str, points: Sequence[str] = 
         problems.append(f"выходит {_num(total)} с — длиннее {_num(LONGEST)} с пост не смотрят: сократи окна или слова")
     if problems:
         raise PostError(problems)
-    notes += _cut_notes(materials, shots)
+    notes += _cut_notes(materials, shots) + (_silent_notes(materials) if own_sound else [])
     head = _head(prof, shots, chip)
-    scenes = [_scene(shot, index == 0, title, head, where, story.get("where_mark") or {}, music) for index, shot in enumerate(shots)]
+    scenes = [_scene(shot, index == 0, title, head, where, marks, music) for index, shot in enumerate(shots)]
     unknown = [shot.material.name for shot, scene in zip(shots, scenes)
                if shot.material.kind == "video" and not scene["asset"]["reference"]["location"]]
     if places and unknown:
@@ -626,7 +659,8 @@ def make_board(prof, values: Sequence[str], title: str, points: Sequence[str] = 
         "id": board_id, "kind": "post", "channel": prof.id, "title": title,
         "theme": theme or prof.editorial.get("theme") or themes.pick(board_id, prof.editorial.get("themes")),
         "crf": reel.FOOTAGE_CRF if any(material.full_frame for material in materials) else 20,
-        "topics": [head["topic"]] if head["topic"] else [], "clips": list(dict.fromkeys(names)), "scenes": [*scenes, final],
+        "topics": [head["topic"]] if head["topic"] else [], "clips": list(dict.fromkeys(names)),
+        **({"sound": "own"} if own_sound else {}), "scenes": [*scenes, final],
     }, notes
 
 
@@ -639,9 +673,11 @@ def _words(scene: dict) -> List[str]:
     return [scene["caption"]] if scene.get("caption") else list(scene.get("captions") or scene.get("points") or [])
 
 
-def summary(prof, board: dict, durations: Sequence[float], notes: Sequence[str] = (), music: str = "", cover: str = "") -> dict:
-    """Пост словами и числами — чтобы проверить его и подписать, не разбирая раскадровку. `durations` — сцены после музыки."""
-    phrases = (prof.editorial.get("story") or {}).get("where") or {}
+def summary(prof, board: dict, durations: Sequence[float], notes: Sequence[str] = (), music: str = "", cover: str = "",
+            heard: Sequence[str] = ()) -> dict:
+    """Пост словами и числами — чтобы проверить его и подписать, не разбирая раскадровку. `durations` — сцены после музыки,
+    `heard` — что звучит из самих записей (`sound.heard`)."""
+    phrases, _ = _places(prof, board.get("sound") == "own")
     scenes, places = [], []
     for scene, seconds in zip(board["scenes"], durations):
         asset = scene.get("asset") or {}
@@ -653,8 +689,8 @@ def summary(prof, board: dict, durations: Sequence[float], notes: Sequence[str] 
                 row["window"] = f"{_clock(asset['start'])}+{_num(asset['len'])}"
         scenes.append(row)
     return {
-        "title": board["title"], "seconds": round(sum(durations), 1), "theme": board["theme"], "music": music, "cover": cover,
-        "clips": board["clips"], "where": [phrases[place] for place in dict.fromkeys(places) if place in phrases],
+        "title": board["title"], "seconds": round(sum(durations), 1), "theme": board["theme"], "music": music, "sound": list(heard),
+        "cover": cover, "clips": board["clips"], "where": [phrases[place] for place in dict.fromkeys(places) if place in phrases],
         "scenes": scenes, "notes": list(notes),
     }
 
