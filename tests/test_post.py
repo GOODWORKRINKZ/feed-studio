@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from feedstudio import cli, evidence, library, motion, post, profile, reel, storyboard
+from feedstudio import cli, evidence, library, motion, post, profile, reel, sound, storyboard
 
 ROOT = Path(__file__).resolve().parents[1]
 ROBBOX = ROOT / "profiles" / "robbox" / "profile.json"
@@ -49,12 +49,14 @@ def studio(tmp_path, monkeypatch):
     monkeypatch.setattr(post, "video_duration", lambda path: table[Path(path).name][0])
     monkeypatch.setattr(post, "frame_size", lambda path, moment: table[Path(path).name][1])
     monkeypatch.setattr(library, "scene_cuts", lambda path: [])
+    mute = set()
+    monkeypatch.setattr(sound, "audio_seconds", lambda path: 0.0 if Path(path).name in mute else table[Path(path).name][0])
 
     def board(*values, title="Робот обходит склад", prof=ROBBOX, **options):
         return post.make_board(profile.load_profile(prof), values, title, clips=library.load_all(None, media), media=media,
                                assets=assets, **options)
 
-    board.root, board.media, board.assets, board.table = tmp_path, media, assets, table
+    board.root, board.media, board.assets, board.table, board.mute = tmp_path, media, assets, table, mute
     return board
 
 
@@ -190,6 +192,32 @@ def test_scenes_keep_spare_frames_for_the_beat_only_under_music(studio):
     assert loud["asset"]["len"] - loud["duration"] == pytest.approx(post.BEAT_SLACK)
 
 
+def test_a_post_sounds_with_its_own_recordings_only_when_asked(studio):
+    phone = str(studio.root / "phone.mp4")
+    board, _ = studio(phone, title="Робот поёт", own_sound=True)
+    assert board["sound"] == "own" and board["scenes"][0]["duration"] == board["scenes"][0]["asset"]["len"], "запас до доли не нужен"
+    assert "sound" not in studio(phone, title="Робот поёт")[0]
+    assert "что-то одно" in refused(studio, phone, own_sound=True, music=True)
+
+
+def test_nobody_listened_to_the_library_so_its_sound_waits_for_the_owner(studio):
+    said = refused(studio, "bridge-cafe", str(studio.root / "phone.mp4"), own_sound=True)
+    assert said.startswith("bridge-cafe: ") and "звук никто не слушал" in said and "--unchecked" in said
+    muted, aloud = (studio("bridge-cafe", unchecked=True, own_sound=own)[0]["scenes"][0]["where_mark"] for own in (False, True))
+    assert "ЗВУК УБРАН" in muted and aloud.startswith("СТЕНД") and "ЗВУК" not in aloud
+    assert studio("depot-coverage", unchecked=True, own_sound=True)[0]["scenes"][0]["where_mark"].startswith("СИМУЛЯТОР")
+
+
+def test_footage_without_sound_is_named_before_the_render(studio):
+    photo, phone = studio.root / "poster.jpg", str(studio.root / "phone.mp4")
+    Image.new("RGB", (900, 600), (40, 90, 200)).save(photo)
+    assert "ни одной записи" in refused(studio, str(photo), own_sound=True)
+    studio.mute.add("phone.mp4")
+    assert "только картинка (phone.mp4)" in refused(studio, phone, str(photo), own_sound=True)
+    _, notes = studio(phone + "@0+6", "incoming/new.mp4@10+6", own_sound=True, unchecked=True, where="hil")
+    assert notes == ["без звука: phone.mp4 — под этими кадрами слышно предыдущую запись, а в начале ролика — тишина"]
+
+
 def test_words_that_cannot_be_read_in_time_are_refused_before_the_render(studio):
     long_words = "Робот проехал весь склад полоса за полосой и ни разу не задел стеллаж"
     said = refused(studio, "bridge-cafe@0+3", points=[long_words])
@@ -308,6 +336,30 @@ def test_one_command_turns_ready_footage_into_a_post(tmp_path, capsys):
     assert cli.main([*command, "--clip", f"{clip}@4+3", "--clip", "нет-такого.mp4"]) == 1
     said = capsys.readouterr().err.splitlines()
     assert len(said) == 2 and all(line.startswith("пост: ") for line in said), "обе причины и ни кадра рендера"
+
+
+@pytest.mark.skipif(not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")), reason="нет ffmpeg/ffprobe")
+def test_a_post_of_a_singing_robot_is_heard_and_stays_so_when_rendered_again(tmp_path, capsys):
+    prof, clip, out, saved = small_channel(tmp_path), tmp_path / "song.mp4", tmp_path / "post.mp4", tmp_path / "board.json"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=5", "-f", "lavfi",
+                    "-i", "sine=d=5", "-pix_fmt", "yuv420p", str(clip)], check=True, timeout=30)
+    Image.new("RGB", (63, 10), (0, 90, 0)).save(tmp_path / "face.gif")
+    command = ["post", str(out), "--profile", str(prof), "--title", "Робот поёт", "--where", "sim", "--clip", f"{clip}@1+4", "--own-sound",
+               "--board-out", str(saved), "--json", str(tmp_path / "post.json"), "--workers", "1"]
+
+    def streams() -> list:
+        return subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "default=nw=1:nk=1", str(out)],
+                              check=True, text=True, capture_output=True, timeout=30).stdout.split()
+
+    assert cli.main(command) == 0
+    told = json.loads((tmp_path / "post.json").read_text(encoding="utf-8"))
+    assert len(told["sound"]) == 1 and told["sound"][0].endswith("song.mp4 с 0:01") and told["music"] == ""
+    assert f"звук съёмки: {told['sound'][0]}" in capsys.readouterr().out and streams() == ["video", "audio"]
+    board = json.loads(saved.read_text(encoding="utf-8"))
+    assert "--own-sound" in shlex.split(board["command"]), "повтор команды с поправкой звучит так же"
+    out.unlink()
+    assert cli.main(["render", str(saved), str(out), "--brand", str(tmp_path / "brand.json"), "--assets", str(tmp_path), "--workers", "1"]) == 0
+    assert streams() == ["video", "audio"], "и сохранённая раскадровка через render — тоже"
 
 
 def test_the_clip_list_is_short_and_hides_what_cannot_be_shown(studio, tmp_path, capsys):
